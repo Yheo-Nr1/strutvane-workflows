@@ -99,6 +99,13 @@ async function tenancyOf(
     : ''
   const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
   const answer = ctx.answers['tenancy']
-  const tenancy = typeof answer === 'boolean' ? answer : /\benabled\s*:\s*true\b/.test(code)
-  return { tenancy, column }
+  if (typeof answer === 'boolean') return { tenancy: answer, column }
+  const literal = /\benabled\s*:\s*(true|false)\b/.exec(code)
+  // `enabled: env(...)` or any other expression: guessing could write a migration without tenant
+  // columns in a team app, so ask instead.
+  if (literal === null && /\benabled\b/.test(code))
+    throw new Error(
+      'config/tenancy.ts sets enabled from an expression. Run install:workflows --tenancy or --no-tenancy.',
+    )
+  return { tenancy: literal?.[1] === 'true', column }
 }

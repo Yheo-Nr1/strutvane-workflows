@@ -132,8 +132,8 @@ describe('workflows API', () => {
       t.json('POST', `${P}/machines/invoice-status/${id}/transitions/${name}`, { actor: who, body })
     expect((await post('void')).body['code']).toBe('workflows_forbidden')
     expect((await post('reopen')).body['code']).toBe('workflows_forbidden')
-    expect((await post('nope')).body['code']).toBe('workflows_invalid_transition')
-    expect((await post('Bad-Name')).body['code']).toBe('workflows_invalid_transition')
+    expect((await post('nope')).body['code']).toBe('workflows_forbidden')
+    expect((await post('Bad-Name')).body['code']).toBe('workflows_forbidden')
     const voided = await post('void', ADMIN)
     expect(voided).toMatchObject({
       status: 422,

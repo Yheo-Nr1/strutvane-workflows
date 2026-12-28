@@ -12,6 +12,7 @@ import { resolveApproval } from './approval-spec.ts'
 import { definitionError, WorkflowsError } from './errors.ts'
 import type { JsonObject } from './json.ts'
 import type { StateMachine } from './machine.ts'
+import { checkMachineModel } from './model-check.ts'
 import type { WorkflowLimits } from './settings.ts'
 import type { AnyWorkflow, WorkflowDefinition } from './workflow.ts'
 
@@ -107,6 +108,7 @@ export class DefinitionRegistry {
     for (const transition of machine.transitions.values())
       if (transition.approval !== undefined && typeof transition.approval !== 'function')
         resolveApproval(transition.approval, this.#limits.maxDurationSeconds)
+    checkMachineModel(machine, false)
     this.#machines.set(machine.name, machine)
   }
 

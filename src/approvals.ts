@@ -85,6 +85,9 @@ export const MAX_COMMENT = 2000
 /** How many stored rows one inbox page may read at most (bounds the work per request). */
 export const MAX_SCAN = 1000
 
+/** The deadline passed between handling it and deciding: handle it, then try again. */
+class DeadlinePassed extends Error {}
+
 /**
  * The approvals service.
  *
@@ -216,7 +219,9 @@ export class ApprovalService {
    */
   isAssignee(row: Row, user: AuthUser | null): boolean {
     const actor = actorOf(user)
-    if (actor === null) return false
+    // Approvals are decided by people: a service or system actor whose id happens to equal a
+    // user's id is never that user.
+    if (actor === null || !actor.person) return false
     const users = strings(json(row['assignee_users']))
     const roles = strings(json(row['assignee_roles']))
     return users.includes(actor.id) || actor.roles.some((role) => roles.includes(role))
@@ -225,7 +230,7 @@ export class ApprovalService {
   /** May `user` see `row` (an assignee or the requester)? */
   mayView(row: Row, user: AuthUser | null): boolean {
     const actor = actorOf(user)
-    if (actor === null) return false
+    if (actor === null || !actor.person) return false
     return this.isAssignee(row, user) || text(row['requested_by']) === actor.id
   }
 
@@ -248,11 +253,18 @@ export class ApprovalService {
     if (actor === null) throw new WorkflowsError('workflows_unauthenticated')
     const checked = this.#comment(comment, decision)
     for (let attempt = 0; attempt < 3; attempt++) {
+      // A deadline takes effect when it passes, not when the sweep gets to it: an overdue request
+      // escalates or expires first (its own transaction), so the original assignees can't decide
+      // after their time is up, even when the scheduler is late or down.
+      await this.onDeadline(id)
       try {
         return await packageModel('approvals').transaction(async () => {
           const row = await this.find(id)
           if (row === undefined || !this.mayView(row, user))
             throw new WorkflowsError('workflows_not_found')
+          const due = millis(row['deadline_at'])
+          if (row['status'] === 'pending' && due !== null && due <= this.#deps.now())
+            throw new DeadlinePassed()
           if (!this.isAssignee(row, user)) throw new WorkflowsError('workflows_forbidden')
           if (row['status'] !== 'pending') throw new WorkflowsError('workflows_already_decided')
           if (
@@ -265,8 +277,9 @@ export class ApprovalService {
           return this.#finish(row, status, actor.id, checked, user)
         })
       } catch (error) {
-        // Someone else changed the row first (a decision, or an escalation): read it again.
-        if (!isUniqueViolation(error)) throw error
+        // Someone else changed the row first (a decision, or an escalation), or the deadline
+        // passed meanwhile: read it again.
+        if (!isUniqueViolation(error) && !(error instanceof DeadlinePassed)) throw error
       }
     }
     throw new WorkflowsError('workflows_already_decided')
@@ -280,6 +293,7 @@ export class ApprovalService {
    * const expired = await approvals.onDeadline(id)
    */
   async onDeadline(id: string): Promise<Row | undefined> {
+    if (!UUID.test(id)) return undefined
     try {
       return await packageModel('approvals').transaction(async () => {
         const row = await this.find(id)

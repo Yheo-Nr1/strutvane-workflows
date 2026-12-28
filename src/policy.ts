@@ -60,19 +60,23 @@ export async function mayRun(
 }
 
 /**
- * The id and roles of an actor, as stored and compared (ids as text).
+ * The id, roles and kind of an actor, as stored and compared (ids as text). `null` for no actor
+ * or an id that can't be stored exactly (empty, blank or longer than 64 characters: never
+ * truncated, so two ids can never become one). `person` is false for service and system actors.
  *
  * @example
- * actorOf(ctx.user) // { id: '7', roles: ['manager'] }
+ * actorOf(ctx.user) // { id: '7', roles: ['manager'], person: true }
  */
 export function actorOf(
   user: AuthUser | null,
-): { readonly id: string; readonly roles: readonly string[] } | null {
+): { readonly id: string; readonly roles: readonly string[]; readonly person: boolean } | null {
   if (user === null) return null
-  const raw = user as { readonly id?: unknown; readonly roles?: unknown }
+  const raw = user as { readonly id?: unknown; readonly roles?: unknown; readonly type?: unknown }
   if (typeof raw.id !== 'string' && typeof raw.id !== 'number') return null
+  const id = String(raw.id)
+  if (id.trim() === '' || id.length > 64) return null
   const roles = Array.isArray(raw.roles)
     ? raw.roles.filter((role): role is string => typeof role === 'string')
     : []
-  return { id: String(raw.id).slice(0, 64), roles }
+  return { id, roles, person: raw.type === undefined || raw.type === 'user' }
 }

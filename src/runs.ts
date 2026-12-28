@@ -396,7 +396,12 @@ export class RunService {
   > {
     const done = (outcome: AdvanceOutcome) => ({ kind: 'done' as const, outcome })
     const row = await this.find(runId)
-    if (row === undefined) return done('missing')
+    if (row === undefined) {
+      // Gone (or never in this tenant): drop this tenant's wake timer for it, so the sweep stops
+      // pushing it. Limited to the current tenant's rows (store.ts).
+      if (UUID.test(runId)) await clearTimers(runId, ['wake'])
+      return done('missing')
+    }
     const status = String(row['status'])
     if (FINISHED.has(status)) {
       await clearTimers(runId, ['wake'])
@@ -488,7 +493,9 @@ export class RunService {
         let spec: ReturnType<typeof resolveApproval>
         try {
           const raw = typeof step.spec === 'function' ? step.spec(ctx) : step.spec
-          spec = resolveApproval(raw, this.#deps.settings.limits.maxDurationSeconds)
+          spec = resolveApproval(raw, this.#deps.settings.limits.maxDurationSeconds, {
+            dynamic: typeof step.spec === 'function',
+          })
         } catch (error) {
           this.#deps.logger.warn('workflows: an approval spec is invalid', {
             runId,

@@ -18,8 +18,33 @@ export type TextResult =
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false; readonly problem: TextProblem }
 
-const FORBIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}]/u
+const FORBIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/u
 const ALLOWED_FORMAT = new Set(['\u200C', '\u200D'])
+
+/**
+ * Text from data, made safe to show instead of refused: forbidden characters removed, runs of
+ * whitespace collapsed to one space, cut to `max` code points with an ellipsis. Used for approval
+ * titles built from a record or a run's input, so a user who controls one of those fields can't
+ * make the transition or the run fail by putting a bidi character or a long text in it.
+ * `undefined` when nothing is left (or the value isn't a string).
+ *
+ * @example
+ * sanitizeText('Pay \u202Einvoice 42', 200) // 'Pay invoice 42'
+ */
+export function sanitizeText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let out = ''
+  for (const char of value.normalize('NFC'))
+    out += FORBIDDEN.test(char) && !ALLOWED_FORMAT.has(char) ? ' ' : char
+  const chars = [...out.replace(/\s+/gu, ' ').trim()]
+  if (chars.length === 0) return undefined
+  return chars.length <= max
+    ? chars.join('')
+    : `${chars
+        .slice(0, max - 1)
+        .join('')
+        .trimEnd()}…`
+}
 
 /**
  * Normalise and check a text: NFC, trimmed, 1..`max` code points (0 allowed when `optional`).

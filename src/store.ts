@@ -12,10 +12,10 @@
  */
 import { currentTenant } from '@strutvane/framework/database'
 import type { JsonValue } from './json.ts'
-import { packageModel, type Row } from './orm.ts'
+import { packageModel, type Row, type RowQuery } from './orm.ts'
 
 /** What an event log entry is about. */
-export type Subject = 'run' | 'approval'
+export type Subject = 'run' | 'approval' | 'request'
 
 /** The optional fields of an event. */
 export interface EventFields {
@@ -71,10 +71,9 @@ export function tenantNow(): string | null {
  */
 export async function setTimer(kind: TimerKind, subjectId: string, dueAt: number): Promise<void> {
   const Timers = packageModel('timers')
-  const existing = await Timers.query().where('kind', kind).where('subject_id', subjectId).first()
+  const existing = await ownTimers().where('kind', kind).where('subject_id', subjectId).first()
   if (existing !== undefined) {
     existing['due_at'] = new Date(dueAt)
-    existing['tenant_key'] = tenantNow()
     await existing.save()
     return
   }
@@ -93,9 +92,32 @@ export async function setTimer(kind: TimerKind, subjectId: string, dueAt: number
  * await clearTimers(run.id, ['wake'])
  */
 export async function clearTimers(subjectId: string, kinds?: readonly TimerKind[]): Promise<void> {
-  const rows = await packageModel('timers').query().where('subject_id', subjectId).get()
+  const rows = await ownTimers().where('subject_id', subjectId).get()
   for (const row of rows)
     if (kinds === undefined || kinds.includes(row['kind'] as TimerKind)) await row.delete()
+}
+
+/**
+ * The timer rows of the current tenant (or the tenant-less ones outside a tenant). The index is
+ * global, so every write is limited to the caller's own rows: a job or request in one tenant
+ * can never move or delete another tenant's timer, whatever id it names.
+ */
+function ownTimers(): RowQuery {
+  const tenant = tenantNow()
+  const query = packageModel('timers').query()
+  return tenant === null ? query.whereNull('tenant_key') : query.where('tenant_key', tenant)
+}
+
+/**
+ * Delete one due timer by its row id: the sweep's clean-up for a timer whose subject is gone or
+ * that can't be acted on safely.
+ *
+ * @example
+ * await dropTimer(timer.id)
+ */
+export async function dropTimer(id: number): Promise<void> {
+  const row = await packageModel('timers').query().find(id)
+  if (row !== undefined) await row.delete()
 }
 
 /** A due timer, as the sweep sees it. */

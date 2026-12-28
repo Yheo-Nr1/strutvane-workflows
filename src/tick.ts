@@ -13,7 +13,7 @@
 import { runWithoutTenant, runWithTenant } from '@strutvane/framework/database'
 import type { Deps } from './deps.ts'
 import { describe } from './errors.ts'
-import { type DueTimer, dueTimers, postponeTimer } from './store.ts'
+import { type DueTimer, dropTimer, dueTimers, postponeTimer } from './store.ts'
 
 /** What one tick did. */
 export interface TickResult {
@@ -70,15 +70,19 @@ export async function tick(deps: Deps, actions: TickActions): Promise<TickResult
   return { due: due.length, woken, deadlines, failed }
 }
 
-function inTenant(deps: Deps, timer: DueTimer, work: () => Promise<void>): Promise<void> {
+async function inTenant(deps: Deps, timer: DueTimer, work: () => Promise<void>): Promise<void> {
   if (timer.tenantKey !== null) return runWithTenant(timer.tenantKey, work)
   if (deps.tenancy) {
     // A tenancy app's timer without a tenant can't be acted on safely: never act outside one.
-    deps.logger.warn('workflows: a timer has no tenant; skipped', {
+    // Dropped, so it doesn't come back every minute and use up the batch.
+    deps.logger.warn('workflows: a timer has no tenant; dropped', {
       kind: timer.kind,
       subjectId: timer.subjectId,
     })
-    return Promise.resolve()
+    await runWithoutTenant('workflows: drop a tenant-less timer of the global index', () =>
+      dropTimer(timer.id),
+    )
+    return
   }
   return work()
 }

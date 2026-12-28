@@ -9,7 +9,7 @@ import { type Duration, parseDuration } from './duration.ts'
 import { definitionError } from './errors.ts'
 import { isPlainObject } from './json.ts'
 import { ROLE_NAME, USER_ID } from './names.ts'
-import { cleanText } from './text.ts'
+import { cleanText, sanitizeText } from './text.ts'
 
 /** Who may decide. At least one user or role. */
 export interface Assignees {
@@ -74,13 +74,23 @@ const ESCALATE_KEYS = ['to', 'deadline']
  * @example
  * resolveApproval({ title: 'Expense', assignees: { roles: ['manager'] }, deadline: '2d' }, 365 * 86_400)
  */
-export function resolveApproval(spec: unknown, maxDurationSeconds: number): ResolvedApproval {
+export function resolveApproval(
+  spec: unknown,
+  maxDurationSeconds: number,
+  options: { readonly dynamic?: boolean } = {},
+): ResolvedApproval {
   if (!isPlainObject(spec))
     throw definitionError('An approval must be an object with a title and assignees.')
   for (const key of Object.keys(spec))
     if (!SPEC_KEYS.includes(key))
       throw definitionError(`An approval has an unknown key (${key.slice(0, 40)}).`)
-  const title = cleanText(spec['title'], MAX_TITLE)
+  // A title built at run time (from a record or a run's input) is made safe instead of refused,
+  // so data a user controls can't make the transition or run fail; a fixed title is refused.
+  const dynamic = options.dynamic === true ? sanitizeText(spec['title'], MAX_TITLE) : undefined
+  const title =
+    dynamic !== undefined
+      ? { ok: true as const, text: dynamic }
+      : cleanText(spec['title'], MAX_TITLE)
   if (!title.ok)
     throw definitionError(
       `An approval title must be 1–${MAX_TITLE} characters of plain text (${title.problem}).`,

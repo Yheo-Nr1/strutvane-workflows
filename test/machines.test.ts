@@ -59,7 +59,7 @@ describe.each(engines)('state machines on %s', (engine) => {
     expect(await as(actor('7'), 'void')).toBe('workflows_forbidden') // no ability
     expect(await as(actor('7'), 'reopen')).toBe('workflows_forbidden') // policy has no method: denied
     expect(await as(actor('1', ['admin']), 'boom')).toBe('workflows_forbidden') // policy throws: denied
-    expect(await as(actor('7'), 'nope')).toBe('workflows_invalid_transition')
+    expect(await as(actor('7'), 'nope')).toBe('workflows_forbidden') // unknown names are denied, not revealed
     expect(await as(actor('9', ['finance']), 'pay')).toBe('workflows_not_found') // finance can't view it
     expect(await as(actor(' ', []), 'submit')).toBe('workflows_not_found')
     expect(

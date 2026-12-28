@@ -53,6 +53,8 @@ export interface RowModel {
   query(): RowQuery
   forceCreate(input: Readonly<Record<string, unknown>>): Promise<Row>
   transaction<T>(work: () => Promise<T>): Promise<T>
+  /** The connection the model's queries use. */
+  connection(): unknown
 }
 
 /**
