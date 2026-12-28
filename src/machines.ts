@@ -1,0 +1,450 @@
+/**
+ * Applying state-machine transitions (RFC-0041 §4.2–4.3).
+ *
+ * The order of checks is fixed and fails closed: `view` on the record (else 404, the same as a
+ * missing record), `transition<Name>` (else 403), the current state in `from` (else 409), the
+ * guard returning a literal `true` (else 409). A transition is one transaction: the history row
+ * with `seq + 1` is the compare-and-set (unique `(machine, record_id, seq)`), so of two racing
+ * transitions one commits and the other answers `workflows_state_conflict`.
+ *
+ * @module
+ */
+import type { AuthUser } from '@strutvane/framework'
+import { afterCommit } from '@strutvane/framework/database'
+import { type ResolvedApproval, resolveApproval } from './approval-spec.ts'
+import type { ApprovalService, ApprovalView } from './approvals.ts'
+import { viewOf as approvalView } from './approvals.ts'
+import type { Deps } from './deps.ts'
+import { describe, invalid, issue, isUniqueViolation, WorkflowsError } from './errors.ts'
+import type { ResolvedTransition, StateMachine, TransitionContext } from './machine.ts'
+import { RECORD_ID } from './names.ts'
+import { appModel, packageModel, type Row } from './orm.ts'
+import { actorOf, mayRecord } from './policy.ts'
+import { idOf, int, iso, tenantNow, text } from './store.ts'
+import { cleanText } from './text.ts'
+
+/** The longest transition reason. */
+export const MAX_REASON = 500
+
+/**
+ * One history entry as the API shows it.
+ *
+ * @example
+ * entry.to // 'submitted'
+ */
+export interface HistoryEntry {
+  readonly seq: number
+  readonly transition: string
+  readonly from: string
+  readonly to: string
+  readonly actorId: string | null
+  readonly reason: string | null
+  readonly approvalId: string | null
+  readonly at: string | null
+}
+
+/** A transition an actor may take now. */
+export interface AvailableTransition {
+  readonly name: string
+  readonly to: string
+  readonly label: string
+  readonly needsReason: boolean
+  readonly needsApproval: boolean
+}
+
+/** Options of {@link MachineService.transition}. */
+export type TransitionOptions =
+  | { readonly actor: AuthUser | null; readonly reason?: string; readonly trusted?: false }
+  | { readonly actor: null; readonly trusted: true; readonly reason?: string }
+
+/** What a transition request did. */
+export type TransitionResult =
+  | { readonly kind: 'applied'; readonly state: string; readonly entry: HistoryEntry }
+  | { readonly kind: 'approval'; readonly approval: ApprovalView }
+
+/**
+ * The machine service.
+ *
+ * @example
+ * await machines.transition(InvoiceStatus, 42, 'submit', { actor: user })
+ */
+export class MachineService {
+  readonly #deps: Deps
+  readonly #approvals: () => ApprovalService
+
+  constructor(deps: Deps, approvals: () => ApprovalService) {
+    this.#deps = deps
+    this.#approvals = approvals
+  }
+
+  /**
+   * Load a record of `machine` by id, in the current tenant, through the app's model class.
+   * `undefined` for a malformed id or a missing record.
+   *
+   * @example
+   * const invoice = await machines.load(InvoiceStatus, '42')
+   */
+  async load(
+    machine: StateMachine<string, string, unknown>,
+    id: unknown,
+  ): Promise<Row | undefined> {
+    const key = recordKey(id)
+    if (key === undefined) return undefined
+    return appModel(machine.model).query().find(key)
+  }
+
+  /**
+   * The record's state and the transitions `actor` may take now (policy, `from` and guard).
+   * Checks `view` first: `undefined` when the record is missing or not visible.
+   *
+   * @example
+   * const info = await machines.available(InvoiceStatus, '42', user)
+   */
+  async available(
+    machine: StateMachine<string, string, unknown>,
+    id: unknown,
+    actor: AuthUser | null,
+  ): Promise<
+    { readonly state: string | null; readonly transitions: AvailableTransition[] } | undefined
+  > {
+    const record = await this.load(machine, id)
+    if (record === undefined || !(await this.#may(machine, 'view', actor, record))) return undefined
+    const state = stateOf(record, machine)
+    const transitions: AvailableTransition[] = []
+    for (const transition of machine.transitions.values()) {
+      if (state === null || !transition.from.has(state)) continue
+      if (!(await this.#may(machine, transition.ability, actor, record))) continue
+      if (!(await this.#guard(machine, transition, record, state, actor, null))) continue
+      transitions.push({
+        name: transition.name,
+        to: transition.to,
+        label: transition.label,
+        needsReason: transition.reasonRequired,
+        needsApproval: transition.approval !== undefined,
+      })
+    }
+    return { state, transitions }
+  }
+
+  /**
+   * A record's history, newest first (keyset on `seq`). Checks `view`: `undefined` when the
+   * record is missing or not visible.
+   *
+   * @example
+   * const page = await machines.history(InvoiceStatus, '42', user, undefined, 25)
+   */
+  async history(
+    machine: StateMachine<string, string, unknown>,
+    id: unknown,
+    actor: AuthUser | null,
+    before: number | undefined,
+    limit: number,
+  ): Promise<{ readonly data: HistoryEntry[]; readonly nextCursor: string | null } | undefined> {
+    const record = await this.load(machine, id)
+    if (record === undefined || !(await this.#may(machine, 'view', actor, record))) return undefined
+    let query = packageModel('transitions')
+      .query()
+      .where('machine', machine.name)
+      .where('record_id', String(record['id']))
+    if (before !== undefined) query = query.where('seq', '<', before)
+    const rows = await query
+      .orderBy('seq', 'desc')
+      .limit(limit + 1)
+      .get()
+    const data = rows.slice(0, limit).map(entryOf)
+    const last = data.at(-1)
+    return { data, nextCursor: rows.length > limit && last !== undefined ? String(last.seq) : null }
+  }
+
+  /**
+   * Request a transition (see the module docs). With an `approval`, the record does not move yet:
+   * an approval is created (or the pending one returned) and the result is `{ kind: 'approval' }`.
+   *
+   * @throws WorkflowsError `workflows_not_found`, `workflows_forbidden`,
+   *   `workflows_invalid_transition`, `workflows_transition_blocked`, `workflows_state_conflict`,
+   *   `workflows_validation_failed` (reason)
+   * @example
+   * await machines.transition(InvoiceStatus, invoice.id, 'void', { actor: user, reason: 'Duplicate' })
+   */
+  async transition(
+    machine: StateMachine<string, string, unknown>,
+    id: unknown,
+    name: string,
+    options: TransitionOptions,
+  ): Promise<TransitionResult> {
+    const trusted = options.trusted === true
+    const actor = options.actor
+    const transition = typeof name === 'string' ? machine.transitions.get(name) : undefined
+    const reason = reasonOf(options.reason, transition?.reasonRequired === true)
+    try {
+      return await packageModel('transitions').transaction(async () => {
+        const record = await this.load(machine, id)
+        if (record === undefined) throw new WorkflowsError('workflows_not_found')
+        if (!trusted && !(await this.#may(machine, 'view', actor, record)))
+          throw new WorkflowsError('workflows_not_found')
+        if (transition === undefined) throw new WorkflowsError('workflows_invalid_transition')
+        if (!trusted && !(await this.#may(machine, transition.ability, actor, record)))
+          throw new WorkflowsError('workflows_forbidden')
+        const state = stateOf(record, machine)
+        if (state === null || !transition.from.has(state))
+          throw new WorkflowsError('workflows_invalid_transition')
+        if (!(await this.#guard(machine, transition, record, state, actor, reason)))
+          throw new WorkflowsError('workflows_transition_blocked')
+        if (transition.approval !== undefined)
+          return this.#requestApproval(machine, transition, record, state, actor, reason)
+        const entry = await this.#apply(machine, transition, record, state, actor, reason, null)
+        return { kind: 'applied' as const, state: transition.to, entry }
+      })
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new WorkflowsError('workflows_state_conflict')
+      throw error
+    }
+  }
+
+  /**
+   * Apply the transition of a granted approval, as the approver. Called inside the deciding
+   * transaction. `from` and the guard are checked again (the record may have moved while the
+   * request waited); when they fail the approval keeps its decision, the record stays as it is,
+   * and the approval's log says why.
+   *
+   * @example
+   * await machines.onApproval(row, approver)
+   */
+  async onApproval(row: Row, approver: AuthUser | null): Promise<void> {
+    if (row['status'] !== 'approved') return
+    const machine = this.#deps.registry.machine(text(row['machine']) ?? '')
+    const transition = machine?.transitions.get(text(row['transition']) ?? '')
+    const approvals = this.#approvals()
+    if (machine === undefined || transition === undefined) {
+      await approvals.note(row, 'not_applied', { code: 'workflows_unknown_definition' })
+      return
+    }
+    const record = await this.load(machine, text(row['record_id']))
+    const state = record === undefined ? null : stateOf(record, machine)
+    const request = await approvals.requestData(idOf(row))
+    const reason = typeof request['reason'] === 'string' ? request['reason'] : null
+    if (record === undefined || state === null || !transition.from.has(state)) {
+      await approvals.note(row, 'not_applied', { code: 'workflows_invalid_transition' })
+      return
+    }
+    if (!(await this.#guard(machine, transition, record, state, approver, reason))) {
+      await approvals.note(row, 'not_applied', { code: 'workflows_transition_blocked' })
+      return
+    }
+    await this.#apply(machine, transition, record, state, approver, reason, idOf(row))
+  }
+
+  async #requestApproval(
+    machine: StateMachine<string, string, unknown>,
+    transition: ResolvedTransition<unknown>,
+    record: Row,
+    state: string,
+    actor: AuthUser | null,
+    reason: string | null,
+  ): Promise<TransitionResult> {
+    const approvals = this.#approvals()
+    const recordId = String(record['id'])
+    const pending = await approvals.pendingFor(machine.name, recordId, transition.name)
+    if (pending !== undefined) return { kind: 'approval', approval: approvalView(pending) }
+    let spec: ResolvedApproval
+    try {
+      const raw =
+        typeof transition.approval === 'function'
+          ? transition.approval(this.#context(machine, transition, record, state, actor, reason))
+          : transition.approval
+      spec = resolveApproval(raw, this.#deps.settings.limits.maxDurationSeconds)
+    } catch (error) {
+      this.#deps.logger.warn('workflows: an approval spec is invalid', {
+        machine: machine.name,
+        transition: transition.name,
+        ...describe(error),
+      })
+      throw new WorkflowsError('workflows_invalid_definition', {
+        message: `State machine ${machine.name}: the approval of ${transition.name} is invalid.`,
+      })
+    }
+    const created = await approvals.create(
+      spec,
+      { kind: 'transition', machine: machine.name, recordId, transition: transition.name },
+      actorOf(actor)?.id ?? null,
+      reason === null ? {} : { reason },
+    )
+    return { kind: 'approval', approval: approvalView(created) }
+  }
+
+  async #apply(
+    machine: StateMachine<string, string, unknown>,
+    transition: ResolvedTransition<unknown>,
+    record: Row,
+    from: string,
+    actor: AuthUser | null,
+    reason: string | null,
+    approvalId: string | null,
+  ): Promise<HistoryEntry> {
+    const recordId = String(record['id'])
+    const last = await packageModel('transitions')
+      .query()
+      .where('machine', machine.name)
+      .where('record_id', recordId)
+      .orderBy('seq', 'desc')
+      .first()
+    const seq = (last === undefined ? 0 : int(last['seq'])) + 1
+    const ctx = this.#context(machine, transition, record, from, actor, reason)
+    if (transition.before !== undefined) {
+      try {
+        await transition.before(ctx)
+      } catch (error) {
+        this.#deps.logger.warn('workflows: a before hook refused a transition', {
+          machine: machine.name,
+          transition: transition.name,
+          ...describe(error),
+        })
+        throw new WorkflowsError('workflows_transition_blocked')
+      }
+    }
+    const actorId = actorOf(actor)?.id ?? null
+    const row = await packageModel('transitions').forceCreate({
+      machine: machine.name,
+      record_id: recordId,
+      seq,
+      transition: transition.name,
+      from_state: from,
+      to_state: transition.to,
+      actor_id: actorId,
+      reason,
+      approval_id: approvalId,
+    })
+    record[machine.column] = transition.to
+    await record.save()
+    const tenantId = tenantNow()
+    const after = transition.after
+    await afterCommit(async () => {
+      if (after !== undefined) {
+        try {
+          await after(ctx)
+        } catch (error) {
+          this.#deps.logger.warn('workflows: an after hook failed (the transition stays)', {
+            machine: machine.name,
+            transition: transition.name,
+            ...describe(error),
+          })
+        }
+      }
+    })
+    await this.#deps.emit('workflows.transitioned', {
+      machine: machine.name,
+      table: machine.table,
+      recordId,
+      transition: transition.name,
+      from,
+      to: transition.to,
+      actorId,
+      tenantId,
+    })
+    return entryOf(row)
+  }
+
+  async #may(
+    machine: StateMachine<string, string, unknown>,
+    ability: string,
+    actor: AuthUser | null,
+    record: Row,
+  ): Promise<boolean> {
+    return mayRecord(this.#deps.policies(), machine.model, ability, actor, record)
+  }
+
+  async #guard(
+    machine: StateMachine<string, string, unknown>,
+    transition: ResolvedTransition<unknown>,
+    record: Row,
+    from: string,
+    actor: AuthUser | null,
+    reason: string | null,
+  ): Promise<boolean> {
+    if (transition.guard === undefined) return true
+    try {
+      return (
+        (await transition.guard(
+          this.#context(machine, transition, record, from, actor, reason),
+        )) === true
+      )
+    } catch (error) {
+      this.#deps.logger.warn('workflows: a guard threw (counted as false)', {
+        machine: machine.name,
+        transition: transition.name,
+        ...describe(error),
+      })
+      return false
+    }
+  }
+
+  #context(
+    machine: StateMachine<string, string, unknown>,
+    transition: ResolvedTransition<unknown>,
+    record: Row,
+    from: string,
+    actor: AuthUser | null,
+    reason: string | null,
+  ): TransitionContext<unknown> {
+    return {
+      record,
+      machine: machine.name,
+      transition: transition.name,
+      from,
+      to: transition.to,
+      actor,
+      reason,
+    }
+  }
+}
+
+/**
+ * A record id from a URL or app code: a positive integer (as a number), a UUID (as text), or a
+ * loaded record (its `id`).
+ *
+ * @example
+ * recordKey('42') // 42
+ * recordKey('../x') // undefined
+ * recordKey(invoice) // invoice.id
+ */
+export function recordKey(id: unknown): number | string | undefined {
+  if (typeof id === 'object' && id !== null && !Array.isArray(id)) {
+    const inner = (id as { readonly id?: unknown }).id
+    return typeof inner === 'object' ? undefined : recordKey(inner)
+  }
+  if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0 ? id : undefined
+  if (typeof id !== 'string' || !RECORD_ID.test(id)) return undefined
+  if (/^[0-9]+$/.test(id)) {
+    const n = Number(id)
+    return Number.isSafeInteger(n) ? n : undefined
+  }
+  return id.toLowerCase()
+}
+
+function stateOf(record: Row, machine: StateMachine<string, string, unknown>): string | null {
+  const value = record[machine.column]
+  return typeof value === 'string' && machine.states.includes(value) ? value : null
+}
+
+function reasonOf(raw: unknown, required: boolean): string | null {
+  if (raw === undefined || raw === null) {
+    if (required) throw invalid([issue(['reason'], 'required', {}, 'reason')])
+    return null
+  }
+  const result = cleanText(raw, MAX_REASON, { optional: !required })
+  if (!result.ok) throw invalid([issue(['reason'], result.problem, { max: MAX_REASON }, 'reason')])
+  return result.text === '' ? null : result.text
+}
+
+function entryOf(row: Row): HistoryEntry {
+  return {
+    seq: int(row['seq']),
+    transition: text(row['transition']) ?? '',
+    from: text(row['from_state']) ?? '',
+    to: text(row['to_state']) ?? '',
+    actorId: text(row['actor_id']),
+    reason: text(row['reason']),
+    approvalId: text(row['approval_id']),
+    at: iso(row['created_at']),
+  }
+}
