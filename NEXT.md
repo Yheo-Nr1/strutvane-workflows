@@ -8,17 +8,20 @@ Branch: `feat/workflows-0.1` (from `origin/main`, which held only README and LIC
 - Source: definitions (state machines, workflows, approval specs), registry, transitions with history, run engine (claim → execute → record with a lease; exactly-once results; retries, timeouts, cancel, stalled runs, change limit), approvals (assignees, decide once, deadline → one escalation → expiry), global timer index + `workflows:tick`, JSON API, two screens, provider, installer.
 - Tests (SQLite and PGlite, in process): units with fuzzed parsers, state machines, durable runs, approvals, HTTP attack-style suites, tenancy and RLS as a non-owner role, provider, installer through the framework's kit, type-level tests.
 - README (usage, HTTP API, events), changeset text, `installs.routes`.
+- Security review (security-reviewer agent): every finding addressed in a828de6 with regression tests in 6158fd6 (`test/hardening.test.ts` and the updated suites): model checks at register (state column not fillable, table keyed by `id`, same connection), deadlines applied when deciding, tenant-scoped timer writes, approval requests per transition through the event log, unknown transitions denied like forbidden ones, people-only decisions, exact actor ids, sanitized titles from data, the installer asking instead of guessing tenancy, peer `^0.5.8`. Two items are documented rather than coded: record visibility is the model policy's `view` (gap 11) and scan cursors aren't opaque (RFC-0041 residual risks).
+- RFC-0041 brought in line with the code (hub 606ee2b).
 
 ## Results (agent-reported until the coordinator re-runs them)
-- Before the gate: `vitest run --coverage` 137 passed (10 files); statements 95.83, branches 91.92, functions 99.25, lines 97.29.
+- Before the review fixes: 137 passed (10 files).
+- Gate on 6158fd6, lane b, `npm ci` then `npm run ci` 3x in a row: all green, each run 152 passed (10 test files plus type tests); statements 95.74, branches 91.67, functions 99.28, lines 97.29.
 
 ## Next
-- Gate 3x under lane b, security review, fixes, gate 3x again, PR (held until RFC-0041 is accepted).
-- Bring RFC-0041 in line with the code (step timeout 1–75 s default 30; `timestamps()` on events and transitions; timer kinds `wake`/`deadline`; the change-limit formula; the approvals screen's status filter; framework gap 9 below).
+- PR open, held until RFC-0041 (hub#99) is accepted; CI on the PR.
 
 ## Framework gaps found while building (RFC-0041 §11 lists 1–8)
 - **9. Queue tables in a tenancy app:** `queueTablesMigration()` (0.5.8) creates the queue tables `{ internal: true }` but not `{ global: true }`, so in a tenancy app the completed-job ledger (`DatabaseCompletedJobStore.find`), read inside a tenant job's tenant, fails with `TenantScopeMissingError`. The tests create them global; apps would hit this with any tenant-dispatched job on the database/memory queue. Proposed: create the queue tables `{ global: true }` (they're framework bookkeeping keyed by job id), or have the queue stores run outside tenant scope.
 - **10. ORM timestamps ignore `ClockToken`:** `created_at`/`updated_at` use the wall clock while the package's own times use the app clock, so a test clock shows two clocks in one view. Harmless in production.
+- **11. Served-policy resolution isn't exported:** the framework's "never looser than the model's own API" check (`ServedPoliciesToken`) isn't public, so a record's workflow state here is gated by the model policy's `view` alone; route middleware on the model's API doesn't apply. Documented in the README.
 
 ## How to verify
 - `npm ci` then `npm run ci` (3x green before any PR).
