@@ -344,7 +344,7 @@ describe.each(engines)('durable runs on %s', (engine) => {
     await t.run(async (s) => {
       s.register(Typed)
     })
-    const error = await t.run((s) => s.start(Typed, { n: 'x' })).catch((e: unknown) => e)
+    const error = await t.run((s) => s.start('typed', { n: 'x' })).catch((e: unknown) => e)
     expect(JSON.stringify(error)).not.toContain('secret 42')
     expect((error as { issues: unknown[] }).issues).toEqual([
       {
@@ -354,7 +354,7 @@ describe.each(engines)('durable runs on %s', (engine) => {
         message: 'The input does not match the workflow input schema.',
       },
     ])
-    const run = await t.run((s) => s.start(Typed, { n: 4, extra: true }))
+    const run = await t.run((s) => s.start('typed', { n: 4, extra: true }))
     await t.drain()
     expect(await t.run((s) => s.run(run.id))).toMatchObject({
       status: 'completed',

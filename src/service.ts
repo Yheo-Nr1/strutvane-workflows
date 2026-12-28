@@ -14,6 +14,7 @@ import {
 } from './approvals.ts'
 import type { Deps } from './deps.ts'
 import { WorkflowsError } from './errors.ts'
+import type { JsonObject } from './json.ts'
 import type { StateMachine } from './machine.ts'
 import {
   type AvailableTransition,
@@ -26,7 +27,7 @@ import type { Row } from './orm.ts'
 import { type Definition, DefinitionRegistry } from './registry.ts'
 import { type AdvanceOutcome, RunService, type RunView, type StartOptions } from './runs.ts'
 import { type TickResult, tick } from './tick.ts'
-import type { AnyWorkflow } from './workflow.ts'
+import type { AnyWorkflow, WorkflowDefinition } from './workflow.ts'
 
 /**
  * The service (one per app).
@@ -72,6 +73,12 @@ export class WorkflowsService {
    * @example
    * const run = await workflows().start(ExpenseApproval, { expenseId: 42 }, { actor: user })
    */
+  start<TInput extends JsonObject>(
+    workflow: WorkflowDefinition<TInput>,
+    input: NoInfer<TInput>,
+    options?: StartOptions,
+  ): Promise<RunView>
+  start(workflow: string, input: unknown, options?: StartOptions): Promise<RunView>
   async start(
     workflow: AnyWorkflow | string,
     input: unknown,
@@ -128,10 +135,10 @@ export class WorkflowsService {
    * @example
    * await workflows().transition(InvoiceStatus, invoice, 'submit', { actor: user })
    */
-  async transition(
-    machine: StateMachine<string, string, never>,
+  async transition<TName extends string>(
+    machine: StateMachine<string, TName, never>,
     record: unknown,
-    name: string,
+    name: NoInfer<TName>,
     options: TransitionOptions,
   ): Promise<TransitionResult> {
     return this.machines.transition(this.registry.requireMachine(machine), record, name, options)

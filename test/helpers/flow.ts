@@ -29,6 +29,7 @@ export async function flowApp(
   engine: EngineName = 'sqlite',
   options: {
     readonly tenancy?: boolean
+    readonly runtimeRole?: boolean
     readonly settings?: Readonly<Record<string, unknown>>
   } = {},
 ): Promise<FlowApp> {

@@ -244,7 +244,18 @@ function replayFor(tenancy: boolean): Promise<Replay> {
       const dir = mkdtempSync(join(tmpdir(), 'workflows-migrations-'))
       writeFileSync(join(dir, '2026_01_01_000000_create_app_tables.ts'), APP_TABLES(tenancy))
       // The framework's own queue tables, as `node strut queue:table` writes them.
-      writeFileSync(join(dir, '2026_01_01_000001_create_queue_tables.ts'), queueTablesMigration())
+      // In a tenancy app the framework's queue tables must be shared ({ global: true }): its
+      // completed-job ledger is read inside each job's tenant, and 0.5.8's queueTablesMigration()
+      // doesn't mark them (a framework gap, RFC-0041 "Framework gaps" and NEXT.md).
+      writeFileSync(
+        join(dir, '2026_01_01_000001_create_queue_tables.ts'),
+        tenancy
+          ? queueTablesMigration().replaceAll(
+              '{ internal: true }',
+              '{ internal: true, global: true }',
+            )
+          : queueTablesMigration(),
+      )
       writeFileSync(join(dir, MIGRATION_FILE_NAME), migrationSource(tenancy))
       try {
         // 60 s instead of the default 10 s: on a loaded machine (a shared laptop, a busy CI runner)
@@ -274,6 +285,8 @@ export interface WorkflowsAppOptions {
   readonly tables?: boolean
   /** Run as a non-owner role after migrating (PostgreSQL: row-level security applies). */
   readonly runtimeRole?: boolean
+  /** Leave config/queue.ts out (default: a memory connection). */
+  readonly queue?: boolean
 }
 
 /** What {@link workflowsApp} returns. */
@@ -381,10 +394,14 @@ export async function workflowsApp(options: WorkflowsAppOptions = {}): Promise<W
         key: APP_KEY,
       })),
       tenancy: defineConfig(() => ({ enabled: tenancy, column: 'tenant_id' })),
-      queue: defineConfig(() => ({
-        default: 'memory',
-        connections: { memory: { driver: 'memory' } },
-      })),
+      ...(options.queue === false
+        ? {}
+        : {
+            queue: defineConfig(() => ({
+              default: 'memory',
+              connections: { memory: { driver: 'memory' } },
+            })),
+          }),
       ...(settings === null ? {} : { workflows: defineConfig(() => settings) }),
     })
     .withProviders([WorkflowsServiceProvider, TestProvider])

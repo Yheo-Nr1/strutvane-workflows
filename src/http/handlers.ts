@@ -119,7 +119,7 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
   const decide = (decision: 'approve' | 'reject') => (ctx: HttpContext) =>
     serve(ctx, async (user) => {
       parseNoQuery(ctx.query)
-      const body = parseBody(await ctx.body(), ['comment'])
+      const body = parseBody(await bodyOf(ctx), ['comment'])
       const view: ApprovalView = await service.decide(
         ctx.param('approval'),
         user,
@@ -155,7 +155,7 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
         parseNoQuery(ctx.query)
         const machine = machineOf(ctx)
         const name = ctx.param('transition')
-        const body = parseBody(await ctx.body(), ['reason'])
+        const body = parseBody(await bodyOf(ctx), ['reason'])
         const result = await service.machines.transition(
           machine,
           ctx.param('id'),
@@ -237,7 +237,7 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
     cancel: (ctx) =>
       serve(ctx, async (user, registry) => {
         parseNoQuery(ctx.query)
-        parseBody(await ctx.body(), [])
+        parseBody(await bodyOf(ctx), [])
         const row = await visibleRun(ctx, registry, user)
         if (!(await mayRun(registry, 'cancel', user, service.runs.view(row, false))))
           return problem('workflows_forbidden')
@@ -247,6 +247,14 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
 }
 
 /** A 4xx the framework raised about the request itself (415, 413, malformed JSON). */
+/**
+ * The request's JSON body, or `undefined` when it has none: a bodiless `POST …/approve` or
+ * `…/cancel` is a complete request and must not be refused for its missing content type.
+ */
+async function bodyOf(ctx: HttpContext): Promise<unknown> {
+  return ctx.request.body === null ? undefined : ctx.body()
+}
+
 function isRequestError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const status = (error as { readonly status?: unknown }).status
