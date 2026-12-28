@@ -63,7 +63,18 @@ export function screens(path: string): readonly ScreenRegistration[] {
             format: 'datetime',
           },
         ],
-        filters: [],
+        filters: [
+          {
+            kind: 'enum',
+            param: 'status',
+            label: t('approvals.filter.status', 'Status'),
+            options: [
+              { value: 'pending', label: t('approvals.status.pending', 'Pending') },
+              { value: 'decided', label: t('approvals.status.decided', 'Decided') },
+              { value: 'all', label: t('approvals.status.all', 'All') },
+            ],
+          },
+        ],
         tabs: [
           {
             id: 'pending',

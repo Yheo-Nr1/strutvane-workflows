@@ -4,7 +4,9 @@
  *
  * The job has one try: retries belong to the run's steps (with their own backoff), and a lost or
  * failed delivery is picked up again by `workflows:tick`. Its timeout is above every step's
- * timeout (at most 75 s) and below the default reservation (`retryAfter` 90 s).
+ * timeout (at most 75 s) and leaves the framework's 5 s reservation margin under the default
+ * `retryAfter` of 90 s (a connection with a shorter `retryAfter` refuses the push; the tick then
+ * still advances runs, and the warning names the setting).
  *
  * @module
  */
@@ -31,7 +33,7 @@ export function advanceJob(
   return defineJob<AdvanceData>({
     name: ADVANCE_JOB,
     tries: 1,
-    timeout: 85,
+    timeout: 80,
     schema: {
       '~standard': {
         version: 1,

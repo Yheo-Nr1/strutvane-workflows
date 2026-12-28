@@ -83,6 +83,7 @@ export {
 export type { TickResult } from './tick.ts'
 export { WorkflowsServiceToken } from './tokens.ts'
 export {
+  type AnyWorkflow,
   defineWorkflow,
   fingerprintOf,
   MAX_STEP_TIMEOUT,

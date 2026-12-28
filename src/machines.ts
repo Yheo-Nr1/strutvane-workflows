@@ -175,7 +175,6 @@ export class MachineService {
     const trusted = options.trusted === true
     const actor = options.actor
     const transition = typeof name === 'string' ? machine.transitions.get(name) : undefined
-    const reason = reasonOf(options.reason, transition?.reasonRequired === true)
     try {
       return await packageModel('transitions').transaction(async () => {
         const record = await this.load(machine, id)
@@ -188,6 +187,9 @@ export class MachineService {
         const state = stateOf(record, machine)
         if (state === null || !transition.from.has(state))
           throw new WorkflowsError('workflows_invalid_transition')
+        // After the access checks: a caller who may not see or move the record learns nothing
+        // about its transitions' rules.
+        const reason = reasonOf(options.reason, transition.reasonRequired)
         if (!(await this.#guard(machine, transition, record, state, actor, reason)))
           throw new WorkflowsError('workflows_transition_blocked')
         if (transition.approval !== undefined)

@@ -26,7 +26,7 @@ import type { Row } from './orm.ts'
 import { type Definition, DefinitionRegistry } from './registry.ts'
 import { type AdvanceOutcome, RunService, type RunView, type StartOptions } from './runs.ts'
 import { type TickResult, tick } from './tick.ts'
-import type { WorkflowDefinition } from './workflow.ts'
+import type { AnyWorkflow } from './workflow.ts'
 
 /**
  * The service (one per app).
@@ -72,8 +72,8 @@ export class WorkflowsService {
    * @example
    * const run = await workflows().start(ExpenseApproval, { expenseId: 42 }, { actor: user })
    */
-  start(
-    workflow: WorkflowDefinition<never> | string,
+  async start(
+    workflow: AnyWorkflow | string,
     input: unknown,
     options: StartOptions = {},
   ): Promise<RunView> {
@@ -86,7 +86,7 @@ export class WorkflowsService {
    * @example
    * await workflows().signal(run.id, 'receipt.uploaded', { fileId: 9 })
    */
-  signal(runId: string, event: string, payload?: unknown): Promise<RunView> {
+  async signal(runId: string, event: string, payload?: unknown): Promise<RunView> {
     return this.runs.signal(runId, event, payload)
   }
 
@@ -96,7 +96,7 @@ export class WorkflowsService {
    * @example
    * await workflows().cancel(run.id)
    */
-  cancel(runId: string, actor: AuthUser | null = null): Promise<RunView> {
+  async cancel(runId: string, actor: AuthUser | null = null): Promise<RunView> {
     return this.runs.cancel(runId, actor)
   }
 
@@ -117,7 +117,7 @@ export class WorkflowsService {
    * @example
    * await workflows().advance(run.id)
    */
-  advance(runId: string, signal?: AbortSignal): Promise<AdvanceOutcome> {
+  async advance(runId: string, signal?: AbortSignal): Promise<AdvanceOutcome> {
     return this.runs.advance(runId, signal)
   }
 
@@ -128,7 +128,7 @@ export class WorkflowsService {
    * @example
    * await workflows().transition(InvoiceStatus, invoice, 'submit', { actor: user })
    */
-  transition(
+  async transition(
     machine: StateMachine<string, string, never>,
     record: unknown,
     name: string,
@@ -143,7 +143,7 @@ export class WorkflowsService {
    * @example
    * const info = await workflows().available(InvoiceStatus, invoice, user)
    */
-  available(
+  async available(
     machine: StateMachine<string, string, never>,
     record: unknown,
     actor: AuthUser | null,
@@ -159,7 +159,7 @@ export class WorkflowsService {
    * @example
    * const page = await workflows().history(InvoiceStatus, invoice, user)
    */
-  history(
+  async history(
     machine: StateMachine<string, string, never>,
     record: unknown,
     actor: AuthUser | null,
@@ -195,7 +195,7 @@ export class WorkflowsService {
    * @example
    * const result = await workflows().tick()
    */
-  tick(): Promise<TickResult> {
+  async tick(): Promise<TickResult> {
     return tick(this.#deps, {
       wake: (runId) => this.#deps.dispatch(runId, 0),
       deadline: async (approvalId) => {

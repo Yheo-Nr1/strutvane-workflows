@@ -243,6 +243,21 @@ export interface WorkflowDefinition<TInput extends JsonObject = JsonObject> {
 }
 
 /**
+ * Any workflow definition, whatever its input type: what `register()` and `start()` accept.
+ * (A definition's step functions take its own input, so definitions with different inputs are
+ * not assignable to one another; these members are what the registry reads first.)
+ *
+ * @example
+ * const any: AnyWorkflow = ExpenseApproval
+ */
+export interface AnyWorkflow {
+  readonly kind: 'workflow'
+  readonly name: string
+  readonly version: number
+  readonly fingerprint: string
+}
+
+/**
  * Define a workflow (see the module docs).
  *
  * @throws WorkflowsError `workflows_invalid_definition`, naming what is wrong

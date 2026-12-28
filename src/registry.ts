@@ -13,10 +13,10 @@ import { definitionError, WorkflowsError } from './errors.ts'
 import type { JsonObject } from './json.ts'
 import type { StateMachine } from './machine.ts'
 import type { WorkflowLimits } from './settings.ts'
-import type { WorkflowDefinition } from './workflow.ts'
+import type { AnyWorkflow, WorkflowDefinition } from './workflow.ts'
 
 /** Anything `register()` accepts. */
-export type Definition = StateMachine<string, string, never> | WorkflowDefinition<never>
+export type Definition = StateMachine<string, string, never> | AnyWorkflow
 
 /**
  * The registry (one per app).

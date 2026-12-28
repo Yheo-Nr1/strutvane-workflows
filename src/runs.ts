@@ -48,7 +48,13 @@ import {
   tenantNow,
   text,
 } from './store.ts'
-import type { RunContext, StepContext, WorkflowDefinition, WorkflowStep } from './workflow.ts'
+import type {
+  AnyWorkflow,
+  RunContext,
+  StepContext,
+  WorkflowDefinition,
+  WorkflowStep,
+} from './workflow.ts'
 
 /** The statuses of a run. */
 export type RunStatus =
@@ -153,7 +159,7 @@ export class RunService {
    * const run = await runs.start('expense-approval', { expenseId: 42 }, { actor: user })
    */
   async start(
-    workflow: WorkflowDefinition<never> | string,
+    workflow: AnyWorkflow | string,
     input: unknown,
     options: StartOptions = {},
   ): Promise<RunView> {
