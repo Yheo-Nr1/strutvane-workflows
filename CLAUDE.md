@@ -19,13 +19,13 @@ State machines, durable workflows and approvals for Strutvane apps: typed transi
 
 - `src/machine.ts`, `src/workflow.ts`, `src/approval-spec.ts`: the definitions (`defineStateMachine`, `defineWorkflow` and step builders, approval specs), checked when defined.
 - `src/registry.ts`: registered definitions (versions, clashes, limits checked at register).
-- `src/machines.ts`: applying transitions (view → ability → state → reason → guard → approval or apply), history.
+- `src/machines.ts`: applying transitions (history seq read first, then the record; view → ability → state → reason → guard → approval or apply), history; `src/model-check.ts`: the schema checks on a machine's model; `src/model-catalog.ts`: the seam to framework 0.6's `ModelCatalogToken` (read by name).
 - `src/runs.ts`: the run engine: one action per `advance()` (claim → execute → record with a lease), signals, cancel, stalled runs, limits.
 - `src/approvals.ts`: approvals (assignees, decide once, deadline → escalate once → expire), the inbox.
 - `src/store.ts`: the append-only event log (the `(subject, subject_id, seq)` unique index is the compare-and-set) and the global timer index.
-- `src/tick.ts`: the sweep of due timers, each acted on inside its own tenant.
+- `src/tick.ts`: the sweep of due timers, each acted on inside its own tenant; `src/prune.ts`: `workflows:prune` retention.
 - `src/http/`: the JSON API (strict queries and bodies, problems, lists); `src/screens.ts`: two table-timeline screens.
-- `src/provider.ts`, `src/jobs.ts`, `src/commands.ts`, `src/installer.ts`, `src/install/stubs.ts`: wiring into the framework.
+- `src/provider.ts`, `src/jobs.ts`, `src/commands.ts`, `src/installer.ts`, `src/install/stubs.ts`, `src/install/clash.ts`: wiring into the framework.
 - `src/errors.ts`: the one problem catalog; `src/json.ts`, `src/text.ts`, `src/duration.ts`, `src/settings.ts`: input checks.
 
 ## Gotchas
@@ -33,6 +33,8 @@ State machines, durable workflows and approvals for Strutvane apps: typed transi
 - Every mutation of a run appends an event with the next seq inside one transaction; a unique violation means another worker won, never retry blindly.
 - A step may run more than once (crash, timeout); its result is recorded once. Step code must use `idempotencyKey` for outside effects.
 - Dispatch and domain events happen after commit (`afterCommit`); the timer row is the safety net when a queue push is lost (`workflows:tick`).
+- The package's model helper is `workflowModel()` (not `packageModel`, the name RFC-0029 gives the framework's).
+- Tenancy is decided in the provider's `boot()` (`deps.tenancy()`), never in `register()`.
 - In tests, a tenancy app needs the framework's queue tables created `{ global: true }` (framework gap, see NEXT.md).
 - PGlite suites are slow on a loaded machine: suite timeout 90 s.
 
@@ -42,4 +44,4 @@ State machines, durable workflows and approvals for Strutvane apps: typed transi
 
 ## Boundaries (non-negotiable)
 
-- Connections used: container tokens (`PolicyRegistryToken`, `LoggerToken`, `ClockToken`, `EventBusToken`, `QueueManagerToken`, `ScreenRegistryToken`; its own `WorkflowsServiceToken`), HTTP routes (`app.addRoutes`), domain events (`workflows.*`), console commands and a scheduled task, the installer.
+- Connections used: container tokens (`PolicyRegistryToken`, `ModelCatalogToken` when bound, `LoggerToken`, `ClockToken`, `EventBusToken`, `QueueManagerToken`, `ScreenRegistryToken`; its own `WorkflowsServiceToken`), HTTP routes (`app.addRoutes`), domain events (`workflows.*`), console commands and a scheduled task, the installer.
