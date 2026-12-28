@@ -14,7 +14,7 @@
 
 - **State machines** (`defineStateMachine`): the states and transitions of a model column, checked at compile time. A transition is allowed only when the model's own policy says so (`transitionSubmit(user, record)`, deny by default), the record is in a `from` state and the guard passes. Every applied transition is a row in `workflow_transitions` (who, when, from, to, reason, approval).
 - **Durable workflows** (`defineWorkflow`): `step`, `sleep`, `waitForApproval`, `waitForEvent`. A run is persisted, advanced by one framework queue job, and resumes where it stopped after a crash or deploy. Steps retry with backoff, time out, and get an idempotency key for the outside systems they call. A step's result is recorded once, even when a stuck worker comes back after another took over.
-- **Approvals** assigned to users and/or roles, decided with a comment over HTTP (never by the requester), with a deadline and one escalation; an expired approval counts as a rejection. A transition can require one (`approval:`); a workflow waits for one (`waitForApproval`).
+- **Approvals** assigned to users and/or roles, decided with a comment over HTTP (never by the requester), with a deadline and one escalation; an expired approval counts as a rejection. A deadline takes effect when it passes: deciding after it escalates or expires the request first, even if the scheduler is late. Approvals are decided by people (user actors) only. A transition can require one (`approval:`); a workflow waits for one (`waitForApproval`).
 - A JSON API under `/api/_workflows`, two admin screens (approvals inbox, runs), domain events (`workflows.*`) for your notifications and audit, a `workflows:tick` command scheduled every minute.
 - Per team (tenant) in a tenancy app, with row-level security on PostgreSQL.
 
@@ -28,7 +28,7 @@ node strut migrate
 
 Run a queue worker (`node strut queue:work`) and the scheduler every minute (`node strut schedule:run` from cron). `install:workflows` detects tenancy from `config/tenancy.ts` (or `--tenancy` / `--no-tenancy`) and adds no `.env` keys. Installing twice changes nothing; uninstalling removes the provider and config entry and keeps your files and data.
 
-**Keep every state column `readOnly` in its resource**, so the generated CRUD API can't write it: only transitions change it.
+**Keep every state column out of `fillable`** (and `readOnly` in its resource), so the generated CRUD API can't write it: only transitions change it. `register()` refuses a machine whose state column is fillable, and a model on another database connection than the workflow tables.
 
 ## State machines
 
@@ -69,7 +69,7 @@ await workflows().available(InvoiceStatus, invoice, user) // { state, transition
 await workflows().history(InvoiceStatus, invoice, user)   // newest first
 ```
 
-Checks run in a fixed order, so a caller learns nothing they shouldn't: can't see the record → 404; may not take the transition → 403; wrong state → 409 `workflows_invalid_transition`; guard or a `before` hook refuses → 409 `workflows_transition_blocked`; another transition won the race → 409 `workflows_state_conflict`. An approved transition is re-checked (state and guard, as the approver) when it is decided; if the record moved meanwhile, the decision stays and the move doesn't happen.
+Checks run in a fixed order, so a caller learns nothing they shouldn't: can't see the record → 404; may not take the transition, or no transition has that name → 403; wrong state → 409 `workflows_invalid_transition`; guard or a `before` hook refuses → 409 `workflows_transition_blocked`; another transition won the race → 409 `workflows_state_conflict`. An approved transition is re-checked (state and guard, as the approver) when it is decided; if the record moved meanwhile, the decision stays and the move doesn't happen.
 
 ## Durable workflows
 
@@ -119,7 +119,7 @@ Under `/api/_workflows` (`path` moves it), with the app's API middleware. Lists 
 | `GET /runs/{id}` | `view`; input and results only with `viewResults` |
 | `POST /runs/{id}/cancel` | `view` and `cancel` |
 
-Anything hidden, missing, malformed or in another team is the same `404 workflows_not_found`. Unknown query parameters or body keys are refused. Without a team (tenancy on), every route answers `403 workflows_tenant_required`. Who may see and cancel runs is `app/policies/workflow-run.policy.ts` (denies everyone until you edit it).
+Anything hidden, missing, malformed or in another team is the same `404 workflows_not_found`. **Who sees a record's state and history here is decided by the model policy's `view` alone:** route middleware on the model's own API (`role:`, `can:`) does not apply to these routes, so keep `view` as strict as that API. Unknown query parameters or body keys are refused. Without a team (tenancy on), every route answers `403 workflows_tenant_required`. Who may see and cancel runs is `app/policies/workflow-run.policy.ts` (denies everyone until you edit it).
 
 ## Events
 

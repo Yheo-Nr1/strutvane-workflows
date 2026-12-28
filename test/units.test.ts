@@ -662,7 +662,11 @@ describe('errors and stored values', () => {
 
   it('reads actors', () => {
     expect(actorOf(null)).toBeNull()
-    expect(actorOf({ id: 7, roles: ['a', 1] } as never)).toEqual({ id: '7', roles: ['a'], person: true })
+    expect(actorOf({ id: 7, roles: ['a', 1] } as never)).toEqual({
+      id: '7',
+      roles: ['a'],
+      person: true,
+    })
     expect(actorOf({ id: {} } as never)).toBeNull()
     expect(actorOf({ id: 'u' } as never)).toEqual({ id: 'u', roles: [], person: true })
     expect(actorOf({ id: 'svc', type: 'service' } as never)).toMatchObject({ person: false })

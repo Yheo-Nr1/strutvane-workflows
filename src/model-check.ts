@@ -71,7 +71,7 @@ export function checkMachineModel(
   if (meta === undefined) {
     if (required)
       throw definitionError(
-        `${where}: the table ${machine.table} is not in the schema. Run node strut migrate.`,
+        `${where}: the model ${machine.model.name} can't be read: ${machine.table} is not in the schema, or has no id column (t.id() or t.uuid('id').primary()). Run node strut migrate.`,
       )
     return false
   }

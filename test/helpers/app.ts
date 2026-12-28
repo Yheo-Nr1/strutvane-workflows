@@ -162,6 +162,20 @@ export const Invoice: TestModel = (() => {
   return Invoice as unknown as TestModel
 })()
 
+/** An `Invoice` model that lets the CRUD API write its state column (unsafe: refused). */
+export const FillableInvoice: TestModel = (() => {
+  const Base = untyped('invoices', { fillable: ['status', 'total'] }) as unknown as Ctor
+  class FillableInvoice extends Base {}
+  return FillableInvoice as unknown as TestModel
+})()
+
+/** A model keyed by `code`, not `id` (refused: history is keyed by id). */
+export const Gadget: TestModel = (() => {
+  const Base = untyped('gadgets') as unknown as Ctor
+  class Gadget extends Base {}
+  return Gadget as unknown as TestModel
+})()
+
 /** The app's `Contract` model (UUID ids). */
 export const Contract: TestModel = (() => {
   const Base = untyped('contracts') as unknown as Ctor
@@ -225,8 +239,13 @@ ${tenancy ? '      t.tenant()\n' : ''}      t.string('status').default('draft')
       t.uuid('id').primary()
 ${tenancy ? '      t.tenant()\n' : ''}      t.string('state').default('draft')
     })
+    schema.create('gadgets', (t) => {
+      t.uuid('code').primary()
+${tenancy ? '      t.tenant()\n' : ''}      t.string('state').default('draft')
+    })
   },
   down(schema) {
+    schema.dropIfExists('gadgets')
     schema.dropIfExists('contracts')
     schema.dropIfExists('invoices')
   },
