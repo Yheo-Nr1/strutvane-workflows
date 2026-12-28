@@ -15,10 +15,31 @@ State machines, durable workflows and approvals for Strutvane apps: typed transi
 - 0.1 in development on `feat/workflows-0.1` (version `0.0.0` + a minor changeset → `0.1.0`). Not on npm. See `NEXT.md` and `RELEASE-READINESS.md`.
 - Not yet a target in strutvane-tooling's `manifest.json`: the synced files were copied verbatim from tooling `origin/main` `canonical/` (library profile).
 
+## Code map
+
+- `src/machine.ts`, `src/workflow.ts`, `src/approval-spec.ts`: the definitions (`defineStateMachine`, `defineWorkflow` and step builders, approval specs), checked when defined.
+- `src/registry.ts`: registered definitions (versions, clashes, limits checked at register).
+- `src/machines.ts`: applying transitions (view → ability → state → reason → guard → approval or apply), history.
+- `src/runs.ts`: the run engine: one action per `advance()` (claim → execute → record with a lease), signals, cancel, stalled runs, limits.
+- `src/approvals.ts`: approvals (assignees, decide once, deadline → escalate once → expire), the inbox.
+- `src/store.ts`: the append-only event log (the `(subject, subject_id, seq)` unique index is the compare-and-set) and the global timer index.
+- `src/tick.ts`: the sweep of due timers, each acted on inside its own tenant.
+- `src/http/`: the JSON API (strict queries and bodies, problems, lists); `src/screens.ts`: two table-timeline screens.
+- `src/provider.ts`, `src/jobs.ts`, `src/commands.ts`, `src/installer.ts`, `src/install/stubs.ts`: wiring into the framework.
+- `src/errors.ts`: the one problem catalog; `src/json.ts`, `src/text.ts`, `src/duration.ts`, `src/settings.ts`: input checks.
+
+## Gotchas
+
+- Every mutation of a run appends an event with the next seq inside one transaction; a unique violation means another worker won, never retry blindly.
+- A step may run more than once (crash, timeout); its result is recorded once. Step code must use `idempotencyKey` for outside effects.
+- Dispatch and domain events happen after commit (`afterCommit`); the timer row is the safety net when a queue push is lost (`workflows:tick`).
+- In tests, a tenancy app needs the framework's queue tables created `{ global: true }` (framework gap, see NEXT.md).
+- PGlite suites are slow on a loaded machine: suite timeout 90 s.
+
 ## Commands
 
 - `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. No Docker: SQLite (`node:sqlite`) and PGlite run in process; migrations replay through the framework's real sandbox; the queue is the framework's `memory` connection driven with `processNext`.
 
 ## Boundaries (non-negotiable)
 
-- Connections used: container tokens (`PolicyRegistryToken`, `LoggerToken`, `ClockToken`, `EventBusToken`, `QueueManagerToken`, `ScreenRegistryToken`; its own `WorkflowsToken`), HTTP routes (`app.addRoutes`), domain events (`workflows.*`), console commands and a scheduled task, the installer.
+- Connections used: container tokens (`PolicyRegistryToken`, `LoggerToken`, `ClockToken`, `EventBusToken`, `QueueManagerToken`, `ScreenRegistryToken`; its own `WorkflowsServiceToken`), HTTP routes (`app.addRoutes`), domain events (`workflows.*`), console commands and a scheduled task, the installer.

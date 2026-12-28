@@ -109,7 +109,48 @@
       "migrations": [
         "create_workflow_tables"
       ],
-      "routes": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/_workflows/machines/{machine}/{id}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_workflows/machines/{machine}/{id}/history"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_workflows/machines/{machine}/{id}/transitions/{transition}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_workflows/approvals"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_workflows/approvals/{approval}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_workflows/approvals/{approval}/approve"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_workflows/approvals/{approval}/reject"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_workflows/runs"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_workflows/runs/{run}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_workflows/runs/{run}/cancel"
+        }
+      ],
       "providers": [
         "@strutvane/workflows/provider"
       ]
