@@ -28,7 +28,7 @@
  * @module
  */
 import type { Dirent } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TABLES } from '../names.ts'
 
@@ -140,7 +140,18 @@ async function scanDir(
   skip: ReadonlySet<string>,
   depth: number,
   found: TableClash[],
+  visited: Set<string> = new Set(),
 ): Promise<void> {
+  // Each real folder once: links back to an ancestor (or to each other) can't fan the scan out.
+  let real: string
+  try {
+    real = await realpath(join(root, ...dir.split('/')))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw scanFailed(dir, error)
+  }
+  if (visited.has(real)) return
+  visited.add(real)
   const entries = await entriesOf(root, dir)
   if (entries === undefined) return
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -156,7 +167,7 @@ async function scanDir(
     }
     if (isDirectory) {
       if (entry.name === 'node_modules' || depth >= MAX_DEPTH) continue
-      await scanDir(root, path, skip, depth + 1, found)
+      await scanDir(root, path, skip, depth + 1, found, visited)
       continue
     }
     if (!SOURCE_FILE.test(entry.name) || skip.has(path)) continue

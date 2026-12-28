@@ -188,6 +188,19 @@ describe('installer', () => {
     expect(read(clean, MIGRATION_PATH)).toContain('workflow_runs')
   })
 
+  it('scans each real folder once, so links back to an ancestor never fan the scan out', async () => {
+    const { symlinkSync } = await import('node:fs')
+    const root = skeleton(false)
+    const migrations = join(root, 'database', 'migrations')
+    for (const name of ['loop-a', 'loop-b', 'loop-c'])
+      symlinkSync(migrations, join(migrations, name), 'junction')
+    symlinkSync(root, join(migrations, 'to-root'), 'junction')
+    const started = Date.now()
+    await runInstaller(installer, { projectRoot: root })
+    expect(Date.now() - started).toBeLessThan(20_000)
+    expect(read(root, MIGRATION_PATH)).toContain('workflow_runs')
+  })
+
   it('finds every way an app declares a table, and nothing else', async () => {
     const { workflowTablesIn } = await import('../src/install/clash.ts')
     expect(workflowTablesIn("schema.create('workflow_runs', (t) => {})")).toEqual(['workflow_runs'])

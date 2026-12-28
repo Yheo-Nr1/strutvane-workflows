@@ -33,6 +33,13 @@ export interface ModelCatalogLike {
   forTable(table: string): Promise<ModelCatalogEntryLike | undefined>
 }
 
+/**
+ * What the app offers: `'absent'` on a framework without the token (0.5.x: the class-name
+ * fallback applies), `'unbound'` when the framework has the token but nothing is bound (the v1
+ * runtime: refuse, never fall back), or the catalog.
+ */
+export type CatalogState = 'absent' | 'unbound' | ModelCatalogLike
+
 /** A container token: what `token(name)` returns (a frozen `{ id: symbol, name }`). */
 function isToken(value: unknown): value is Token<unknown> {
   return (

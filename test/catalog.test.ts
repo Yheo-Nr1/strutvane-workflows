@@ -94,6 +94,38 @@ describe('model catalog', () => {
     })
     const path = `/api/_workflows/machines/invoice-status/${String(invoice['id'])}`
     expect((await t.json('GET', path, { actor: actor('7') })).status).toBe(404)
-    expect(t.logger.messages('warn')).toContain('workflows: the model catalog could not be read')
+    expect((await t.json('GET', path, { actor: actor('7') })).status).toBe(404)
+    // Logged once however often it fails, so a lasting failure doesn't flood the log.
+    expect(
+      t.logger
+        .messages('warn')
+        .filter((m) => m === 'workflows: the model catalog could not be read'),
+    ).toHaveLength(1)
+  })
+
+  it('refuses, never falls back, when the framework has a catalog but none is bound', async () => {
+    const t = await flowApp()
+    const invoice = await t.app.run(() => Invoice.forceCreate({ status: 'draft', owner_id: '7' }))
+    const path = `/api/_workflows/machines/invoice-status/${String(invoice['id'])}`
+    // The owner would pass the class-name policy; without the bound catalog nothing passes.
+    expect((await t.json('GET', path, { actor: actor('7') })).status).toBe(404)
+    expect(t.logger.messages('warn')).toContain(
+      'workflows: the framework has a model catalog but none is bound',
+    )
+  })
+
+  it("hides records whose state column the catalog's policy leaves out of readableFields", async () => {
+    const { t, invoice } = await appWith({
+      forTable: async () => ({
+        model: Invoice,
+        policy: { ...servedPolicy, readableFields: () => ['id', 'total'] },
+      }),
+    })
+    const path = `/api/_workflows/machines/invoice-status/${String(invoice['id'])}`
+    expect((await t.json('GET', path, { actor: actor('8') })).status).toBe(404)
+    expect((await t.json('GET', `${path}/history`, { actor: actor('8') })).status).toBe(404)
+    expect((await t.json('POST', `${path}/transitions/submit`, { actor: actor('8') })).status).toBe(
+      404,
+    )
   })
 })

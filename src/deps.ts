@@ -6,7 +6,7 @@
  */
 import type { PolicyRegistry } from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
-import type { ModelCatalogLike } from './model-catalog.ts'
+import type { CatalogState } from './model-catalog.ts'
 import type { DefinitionRegistry } from './registry.ts'
 import type { WorkflowsSettings } from './settings.ts'
 
@@ -27,7 +27,7 @@ export type WorkflowsEvent =
  * The services' dependencies.
  *
  * @example
- * const deps: Deps = { settings, registry, now: () => clock.now(), logger, policies, catalog: () => undefined, emit, dispatch, tenancy: () => false }
+ * const deps: Deps = { settings, registry, now: () => clock.now(), logger, policies, catalog: () => 'absent', emit, dispatch, tenancy: () => false }
  */
 export interface Deps {
   readonly settings: WorkflowsSettings
@@ -38,10 +38,11 @@ export interface Deps {
   /** The app's policy registry. */
   readonly policies: () => PolicyRegistry
   /**
-   * The framework's model catalog when it is bound (framework 0.6+), else `undefined`: then
-   * machines use the definition's class and its policy by class name.
+   * The framework's model catalog (framework 0.6+); `'absent'` on a framework without one (then
+   * machines use the definition's class and its policy by class name); `'unbound'` when the
+   * framework has it but the app didn't bind it (every record is refused).
    */
-  readonly catalog: () => ModelCatalogLike | undefined
+  readonly catalog: () => CatalogState
   /**
    * Emit a domain event once the current transaction commits (never for rolled-back work). Every
    * payload gets `version: 1` and `idempotencyKey` (RFC-0041 §9): `key` names the event log

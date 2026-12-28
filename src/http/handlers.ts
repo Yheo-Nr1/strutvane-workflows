@@ -31,6 +31,7 @@ import { currentTenant } from '@strutvane/framework/database'
 import { type ApprovalView, viewOf as approvalView, MAX_SCAN } from '../approvals.ts'
 import {
   describe,
+  isConcurrencyFailure,
   isDatabaseFailure,
   isTenantRequired,
   isWorkflowsError,
@@ -98,7 +99,15 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
       if (!tablesKnown()) return problem('workflows_unavailable')
       return await work(ctx.user, options.policies())
     } catch (error) {
-      if (isWorkflowsError(error)) return problemFrom(error)
+      if (isWorkflowsError(error)) {
+        if (error.code !== 'workflows_invalid_definition') return problemFrom(error)
+        // A misconfigured definition names its model, table and columns: for the app's log, not
+        // for whoever sent the request.
+        options.logger.error('workflows: a definition is invalid', { detail: error.message })
+        return problem('workflows_invalid_definition')
+      }
+      // A deadlock or serialization failure outside a transition (cancel, signal): a lost race.
+      if (isConcurrencyFailure(error)) return problem('workflows_state_conflict')
       if (isTenantRequired(error)) return problem('workflows_tenant_required')
       if (!isDatabaseFailure(error)) throw error
       options.logger.warn('workflows: a request failed', describe(error))

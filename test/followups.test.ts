@@ -350,7 +350,80 @@ describe('tenancy and timers', () => {
   })
 })
 
+describe('field visibility', () => {
+  it("hides a record's state, history and transitions when the policy's readableFields leave the column out", async () => {
+    const { invoicePolicy } = await import('./helpers/app.ts')
+    for (const readable of [['id', 'total'], ['id', 'status'], undefined]) {
+      const t = await workflowsApp({
+        policies: {
+          Invoice: { ...invoicePolicy, readableFields: () => readable } as never,
+        },
+      })
+      await t.as(undefined, async (s) => {
+        s.register(InvoiceStatus)
+      })
+      const row = await t.app.run(() => Invoice.forceCreate({ status: 'draft', owner_id: '7' }))
+      const path = `/api/_workflows/machines/invoice-status/${String(row['id'])}`
+      const want = readable === undefined || readable.includes('status') ? 200 : 404
+      expect((await t.json('GET', path, { actor: actor('7') })).status).toBe(want)
+      expect((await t.json('GET', `${path}/history`, { actor: actor('7') })).status).toBe(want)
+      expect(
+        (await t.json('POST', `${path}/transitions/submit`, { actor: actor('7') })).status,
+      ).toBe(want)
+    }
+  })
+})
+
 describe('errors over HTTP', () => {
+  it('answers a deadlock outside a transition as a state conflict, and retries a decision', async () => {
+    const t = await flowApp()
+    const service = await t.run(async (s) => s)
+    const deadlock = () => Object.assign(new Error('deadlock detected'), { code: '40P01' })
+    const spy = vi.spyOn(service.runs, 'cancel').mockRejectedValue(deadlock())
+    const run = await t.run((s) => s.start(Expense, { expenseId: 1, amount: 1 }))
+    const res = await t.json('POST', `/api/_workflows/runs/${run.id}/cancel`, {
+      actor: actor('1', ['admin']),
+    })
+    expect(res).toMatchObject({ status: 409, body: { code: 'workflows_state_conflict' } })
+    spy.mockRestore()
+    // A decision whose effect deadlocks once is tried again and goes through.
+    const row = await t.app.run(() => Invoice.forceCreate({ status: 'submitted', owner_id: '7' }))
+    const asked = await t.run((s) =>
+      s.transition(InvoiceStatus, row, 'approve', { actor: actor('7') }),
+    )
+    const approvalId = asked.kind === 'approval' ? asked.approval.id : ''
+    const save = vi
+      .spyOn(Invoice.prototype as { save(): Promise<unknown> }, 'save')
+      .mockRejectedValueOnce(deadlock())
+    await t.run((s) => s.decide(approvalId, actor('9', ['finance-manager']), 'approve'))
+    save.mockRestore()
+    expect((await t.app.run(() => Invoice.find(row['id'])))?.['status']).toBe('approved')
+  })
+
+  it('never shows a definition problem to the caller; the log has it', async () => {
+    const t = await flowApp()
+    const { Gadget } = await import('./helpers/app.ts')
+    await t.run(async (s) => {
+      s.register(
+        defineStateMachine({
+          name: 'gadget-state',
+          model: Gadget as never,
+          column: 'state',
+          states: ['draft', 'done'],
+          transitions: { finish: { from: 'draft', to: 'done' } },
+        }),
+      )
+    })
+    const res = await t.call('GET', '/api/_workflows/machines/gadget-state/1', {
+      actor: actor('1'),
+    })
+    expect(res.status).toBe(500)
+    const body = await res.text()
+    expect(body).toContain('workflows_invalid_definition')
+    expect(body).not.toMatch(/gadget|Gadget/)
+    expect(t.logger.messages('error')).toContain('workflows: a definition is invalid')
+  })
+
   it('answers 503 only for database failures; a bug is the framework 500', async () => {
     const t = await flowApp()
     const service = await t.run(async (s) => s)

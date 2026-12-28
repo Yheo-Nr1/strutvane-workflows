@@ -99,6 +99,7 @@ export class MachineService {
   readonly #approvals: () => ApprovalService
   readonly #modelsChecked = new WeakSet<object>()
   readonly #catalogWarned = new Set<string>()
+  readonly #catalogFailed = new Set<string>()
 
   constructor(deps: Deps, approvals: () => ApprovalService) {
     this.#deps = deps
@@ -138,21 +139,36 @@ export class MachineService {
    */
   async #authority(machine: StateMachine<string, string, unknown>): Promise<Authority> {
     const catalog = this.#deps.catalog()
-    if (catalog === undefined) return null
+    if (catalog === 'absent') return null
+    if (catalog === 'unbound') {
+      this.#warnOnce(this.#catalogFailed, `${machine.name}:unbound`, () =>
+        this.#deps.logger.warn('workflows: the framework has a model catalog but none is bound', {
+          machine: machine.name,
+          hint: 'Boot the app through the v2 Application, which binds ModelCatalogToken.',
+        }),
+      )
+      return 'refused'
+    }
     let entry: Awaited<ReturnType<typeof catalog.forTable>>
     try {
       entry = await catalog.forTable(machine.table)
     } catch (error) {
-      // Fail closed, and ask again next time (a build failure isn't kept by the framework either).
-      this.#deps.logger.warn('workflows: the model catalog could not be read', {
-        machine: machine.name,
-        ...describe(error),
-      })
+      // Fail closed, and ask again next time (a build failure isn't kept by the framework either);
+      // logged once per machine and error, so a lasting failure doesn't flood the log.
+      const described = describe(error)
+      this.#warnOnce(
+        this.#catalogFailed,
+        `${machine.name}:${described.error}:${described.code ?? ''}`,
+        () =>
+          this.#deps.logger.warn('workflows: the model catalog could not be read', {
+            machine: machine.name,
+            ...described,
+          }),
+      )
       return 'refused'
     }
     if (entry !== undefined && entry.model === machine.model) return { policy: entry.policy }
-    if (!this.#catalogWarned.has(machine.name)) {
-      this.#catalogWarned.add(machine.name)
+    this.#warnOnce(this.#catalogWarned, machine.name, () =>
       this.#deps.logger.warn(
         "workflows: a state machine's table is not served under its class; its records are refused",
         {
@@ -161,9 +177,41 @@ export class MachineService {
           reason: entry === undefined ? 'unknown_or_admin_only' : 'other_class',
           hint: "Serve the table with the machine's model class (a ResourceController, or app.make(ModelCatalogToken).register(Model)), and use that class in defineStateMachine.",
         },
-      )
-    }
+      ),
+    )
     return 'refused'
+  }
+
+  #warnOnce(seen: Set<string>, key: string, warn: () => void): void {
+    if (seen.has(key) || seen.size >= 1000) return
+    seen.add(key)
+    warn()
+  }
+
+  /**
+   * May `actor` see the record, its state included? `view`, and the state column among the
+   * policy's `readableFields` when it lists them (the framework hides a field left out there on
+   * every read; this API must not show it either). Errors deny.
+   */
+  async #visible(
+    authority: Authority,
+    machine: StateMachine<string, string, unknown>,
+    actor: AuthUser | null,
+    record: Row,
+  ): Promise<boolean> {
+    if (!(await this.#may(authority, machine, 'view', actor, record))) return false
+    if (authority === 'refused') return false
+    try {
+      const policy =
+        authority === null
+          ? await this.#deps.policies().discover({ name: machine.model.name })
+          : authority.policy
+      if (policy?.readableFields === undefined) return true
+      const fields = await policy.readableFields(actor)
+      return fields === undefined || fields.includes(machine.column)
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -183,7 +231,7 @@ export class MachineService {
     const authority = await this.#authority(machine)
     if (authority === 'refused') return undefined
     const record = await this.load(machine, id)
-    if (record === undefined || !(await this.#may(authority, machine, 'view', actor, record)))
+    if (record === undefined || !(await this.#visible(authority, machine, actor, record)))
       return undefined
     const state = stateOf(record, machine)
     const transitions: AvailableTransition[] = []
@@ -219,7 +267,7 @@ export class MachineService {
     const authority = await this.#authority(machine)
     if (authority === 'refused') return undefined
     const record = await this.load(machine, id)
-    if (record === undefined || !(await this.#may(authority, machine, 'view', actor, record)))
+    if (record === undefined || !(await this.#visible(authority, machine, actor, record)))
       return undefined
     let query = workflowModel('transitions')
       .query()
@@ -298,7 +346,7 @@ export class MachineService {
       const record = await this.load(machine, key)
       if (record === undefined || keyText(record) !== recordId)
         throw new WorkflowsError('workflows_not_found')
-      if (!trusted && !(await this.#may(authority, machine, 'view', actor, record)))
+      if (!trusted && !(await this.#visible(authority, machine, actor, record)))
         throw new WorkflowsError('workflows_not_found')
       // An unknown transition has no ability, so it is denied like one the caller may not take:
       // the answer never tells callers which transition names exist.
@@ -339,11 +387,14 @@ export class MachineService {
       await approvals.note(row, 'not_applied', { code: 'workflows_unknown_definition' })
       return
     }
-    const recordId = text(row['record_id']) ?? ''
-    // As in transition(): the last seq before the record, so a transition committed meanwhile
-    // makes this one collide instead of applying on a stale state.
+    // As in transition(): the canonical key, its last seq before the record (so a transition
+    // committed meanwhile makes this one collide instead of applying on a stale state), and the
+    // loaded record must be under that same key.
+    const key = recordKey(text(row['record_id']))
+    const recordId = key === undefined ? '' : String(key)
     const seq = (await lastSeq(machine.name, recordId)) + 1
-    const record = await this.load(machine, recordId)
+    const loaded = key === undefined ? undefined : await this.load(machine, key)
+    const record = loaded !== undefined && keyText(loaded) === recordId ? loaded : undefined
     const state = record === undefined ? null : stateOf(record, machine)
     const request = await approvals.requestData(idOf(row))
     const reason = typeof request['reason'] === 'string' ? request['reason'] : null

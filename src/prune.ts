@@ -7,7 +7,7 @@
  * leftover timers are deleted. Run rows, event kinds, approval decisions and
  * `workflow_transitions` stay: they are the audit trail. State-machine history is not touched.
  *
- * Idempotent (a run already pruned is skipped) and bounded (pages of {@link PRUNE_PAGE} runs in
+ * Idempotent (a run already pruned is not read again) and bounded (pages of {@link PRUNE_PAGE} runs in
  * id order, so memory stays flat however many runs there are). Each run is pruned in its own
  * transaction, so a failure part-way keeps everything before it and a second run finishes it.
  *
@@ -50,6 +50,9 @@ export async function pruneRuns(
       .query()
       .whereIn('status', [...FINISHED])
       .where('finished_at', '<', new Date(cutoff))
+      // Runs already pruned are skipped: input is set when a run starts and cleared, together with
+      // its results, events and comments, in one transaction here.
+      .whereNotNull('input')
     if (after !== undefined) query = query.where('id', '>', after)
     const page = await query.orderBy('id', 'asc').limit(PRUNE_PAGE).get()
     for (const run of page) {

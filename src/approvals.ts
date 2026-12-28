@@ -18,7 +18,13 @@
 import type { AuthUser } from '@strutvane/framework'
 import type { ResolvedApproval, ResolvedAssignees } from './approval-spec.ts'
 import type { Deps } from './deps.ts'
-import { invalid, issue, isUniqueViolation, WorkflowsError } from './errors.ts'
+import {
+  invalid,
+  isConcurrencyFailure,
+  issue,
+  isUniqueViolation,
+  WorkflowsError,
+} from './errors.ts'
 import type { JsonObject, JsonValue } from './json.ts'
 import { UUID } from './names.ts'
 import { type Row, workflowModel } from './orm.ts'
@@ -252,6 +258,7 @@ export class ApprovalService {
     const actor = actorOf(user)
     if (actor === null) throw new WorkflowsError('workflows_unauthenticated')
     const checked = this.#comment(comment, decision)
+    let raced = false
     for (let attempt = 0; attempt < 3; attempt++) {
       // A deadline takes effect when it passes, not when the sweep gets to it: an overdue request
       // escalates or expires first (its own transaction), so the original assignees can't decide
@@ -277,12 +284,14 @@ export class ApprovalService {
           return this.#finish(row, status, actor.id, checked, user)
         })
       } catch (error) {
-        // Someone else changed the row first (a decision, or an escalation), or the deadline
-        // passed meanwhile: read it again.
-        if (!isUniqueViolation(error) && !(error instanceof DeadlinePassed)) throw error
+        // Someone else changed the row first (a decision, or an escalation), the deadline passed
+        // meanwhile, or the database ended the transaction in a deadlock: read it again.
+        raced = isConcurrencyFailure(error)
+        if (!raced && !isUniqueViolation(error) && !(error instanceof DeadlinePassed)) throw error
       }
     }
-    throw new WorkflowsError('workflows_already_decided')
+    // Three deadlocks in a row say nothing about the approval; anything else means it moved on.
+    throw new WorkflowsError(raced ? 'workflows_state_conflict' : 'workflows_already_decided')
   }
 
   /**

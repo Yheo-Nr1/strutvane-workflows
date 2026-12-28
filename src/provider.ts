@@ -98,10 +98,10 @@ export class WorkflowsServiceProvider extends ServiceProvider {
         return logger()
       },
       policies: () => app.make(PolicyRegistryToken),
-      catalog: () =>
-        catalogToken !== undefined && app.container.has(catalogToken)
-          ? app.make(catalogToken)
-          : undefined,
+      catalog: () => {
+        if (catalogToken === undefined) return 'absent'
+        return app.container.has(catalogToken) ? app.make(catalogToken) : 'unbound'
+      },
       emit: async (type, key, payload) => {
         if (!app.container.has(EventBusToken)) return
         const bus = app.make(EventBusToken)
