@@ -106,6 +106,7 @@ export const MAX_STEPS = 200
 /**
  * A step that runs app code and records its result.
  *
+ * @experimental The durable runner may change in 0.2 (RFC-0041 §15.4, §16).
  * @example
  * step('charge', async ({ input, idempotencyKey }) => payments.charge(input.orderId, { idempotencyKey }), { tries: 5 })
  */
@@ -148,6 +149,7 @@ export function step<TInput extends JsonObject = JsonObject>(
 /**
  * Wait for a duration (a durable timer: it survives restarts; the run continues at or after it).
  *
+ * @experimental The durable runner may change in 0.2 (RFC-0041 §15.4, §16).
  * @example
  * sleep('cool-off', '1h')
  */
@@ -168,6 +170,7 @@ export function sleep<TInput extends JsonObject = JsonObject>(
  * Wait until an approval is decided. Its result is `{ decision, by, at, comment }`. A rejection
  * (or an expired deadline) ends the run as `rejected`, unless `onReject: 'continue'`.
  *
+ * @experimental The durable runner may change in 0.2 (RFC-0041 §15.4, §16).
  * @example
  * waitForApproval('manager', ({ input }) => ({ title: `Expense ${String(input.id)}`, assignees: { roles: ['manager'] }, deadline: '2d' }))
  */
@@ -190,6 +193,7 @@ export function waitForApproval<TInput extends JsonObject = JsonObject>(
  * is the payload. Without a timeout it waits until cancelled; at the timeout the run fails
  * (`workflows_wait_timed_out`) unless `onTimeout: 'continue'` (result `{ timedOut: true }`).
  *
+ * @experimental The durable runner may change in 0.2 (RFC-0041 §15.4, §16).
  * @example
  * waitForEvent('receipt', 'receipt.uploaded', { timeout: '7d' })
  */
@@ -261,6 +265,7 @@ export interface AnyWorkflow {
  * Define a workflow (see the module docs).
  *
  * @throws WorkflowsError `workflows_invalid_definition`, naming what is wrong
+ * @experimental The durable runner may change in 0.2 (RFC-0041 §15.4, §16).
  * @example
  * export const ExpenseApproval = defineWorkflow({
  *   name: 'expense-approval',

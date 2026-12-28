@@ -12,7 +12,7 @@
  */
 import { currentTenant } from '@strutvane/framework/database'
 import type { JsonValue } from './json.ts'
-import { packageModel, type Row, type RowQuery } from './orm.ts'
+import { type Row, type RowQuery, workflowModel } from './orm.ts'
 
 /** What an event log entry is about. */
 export type Subject = 'run' | 'approval' | 'request'
@@ -39,7 +39,7 @@ export async function appendEvent(
   kind: string,
   fields: EventFields = {},
 ): Promise<void> {
-  await packageModel('events').forceCreate({
+  await workflowModel('events').forceCreate({
     subject,
     subject_id: subjectId,
     seq,
@@ -70,7 +70,7 @@ export function tenantNow(): string | null {
  * await setTimer('wake', run.id, now + 60_000)
  */
 export async function setTimer(kind: TimerKind, subjectId: string, dueAt: number): Promise<void> {
-  const Timers = packageModel('timers')
+  const Timers = workflowModel('timers')
   const existing = await ownTimers().where('kind', kind).where('subject_id', subjectId).first()
   if (existing !== undefined) {
     existing['due_at'] = new Date(dueAt)
@@ -86,15 +86,25 @@ export async function setTimer(kind: TimerKind, subjectId: string, dueAt: number
 }
 
 /**
- * Remove the timers of a subject (all kinds, or the ones given).
+ * Remove the timers of a subject (all kinds, or the ones given); returns how many there were.
+ * With `dryRun`, only counts.
  *
  * @example
  * await clearTimers(run.id, ['wake'])
  */
-export async function clearTimers(subjectId: string, kinds?: readonly TimerKind[]): Promise<void> {
+export async function clearTimers(
+  subjectId: string,
+  kinds?: readonly TimerKind[],
+  dryRun = false,
+): Promise<number> {
   const rows = await ownTimers().where('subject_id', subjectId).get()
-  for (const row of rows)
-    if (kinds === undefined || kinds.includes(row['kind'] as TimerKind)) await row.delete()
+  let removed = 0
+  for (const row of rows) {
+    if (kinds !== undefined && !kinds.includes(row['kind'] as TimerKind)) continue
+    removed += 1
+    if (!dryRun) await row.delete()
+  }
+  return removed
 }
 
 /**
@@ -104,7 +114,7 @@ export async function clearTimers(subjectId: string, kinds?: readonly TimerKind[
  */
 function ownTimers(): RowQuery {
   const tenant = tenantNow()
-  const query = packageModel('timers').query()
+  const query = workflowModel('timers').query()
   return tenant === null ? query.whereNull('tenant_key') : query.where('tenant_key', tenant)
 }
 
@@ -116,7 +126,7 @@ function ownTimers(): RowQuery {
  * await dropTimer(timer.id)
  */
 export async function dropTimer(id: number): Promise<void> {
-  const row = await packageModel('timers').query().find(id)
+  const row = await workflowModel('timers').query().find(id)
   if (row !== undefined) await row.delete()
 }
 
@@ -136,7 +146,7 @@ export interface DueTimer {
  * const due = await dueTimers(Date.now(), 100)
  */
 export async function dueTimers(now: number, limit: number): Promise<DueTimer[]> {
-  const rows = await packageModel('timers')
+  const rows = await workflowModel('timers')
     .query()
     .where('due_at', '<=', new Date(now))
     .orderBy('due_at', 'asc')
@@ -158,7 +168,7 @@ export async function dueTimers(now: number, limit: number): Promise<DueTimer[]>
  * await postponeTimer(timer.id, now + 60_000)
  */
 export async function postponeTimer(id: number, dueAt: number): Promise<void> {
-  const row = await packageModel('timers').query().find(id)
+  const row = await workflowModel('timers').query().find(id)
   if (row === undefined) return
   row['due_at'] = new Date(dueAt)
   await row.save()

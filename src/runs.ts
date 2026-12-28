@@ -33,7 +33,7 @@ import {
   jsonIssues,
 } from './json.ts'
 import { EVENT_NAME, MAX_EVENT_NAME, UUID } from './names.ts'
-import { packageModel, type Row } from './orm.ts'
+import { type Row, workflowModel } from './orm.ts'
 import { actorOf } from './policy.ts'
 import {
   appendEvent,
@@ -175,8 +175,8 @@ export class RunService {
       })
     const checked = await this.#input(definition, input)
     const startedBy = actorOf(options.actor ?? null)?.id ?? null
-    const row = await packageModel('runs').transaction(async () => {
-      const created = await packageModel('runs').forceCreate({
+    const row = await workflowModel('runs').transaction(async () => {
+      const created = await workflowModel('runs').forceCreate({
         workflow: definition.name,
         version: definition.version,
         fingerprint: definition.fingerprint,
@@ -210,7 +210,7 @@ export class RunService {
    */
   async find(id: string): Promise<Row | undefined> {
     if (typeof id !== 'string' || !UUID.test(id)) return undefined
-    return packageModel('runs').query().find(id)
+    return workflowModel('runs').query().find(id)
   }
 
   /**
@@ -225,7 +225,7 @@ export class RunService {
     // One action per call: every change reschedules the run (a new job), so a job never runs two
     // steps and a long chain of instant actions never holds one worker.
     try {
-      const plan = await packageModel('runs').transaction(() => this.#plan(runId))
+      const plan = await workflowModel('runs').transaction(() => this.#plan(runId))
       if (plan.kind !== 'execute') return plan.outcome
       return await this.#execute(plan.runId, plan.seq, plan.step, plan.ctx, signal)
     } catch (error) {
@@ -249,7 +249,7 @@ export class RunService {
       throw new WorkflowsError('workflows_not_waiting')
     const data = checkJson(payload ?? {}, ['payload'], this.#deps.settings.limits.maxResultBytes)
     try {
-      return await packageModel('runs').transaction(async () => {
+      return await workflowModel('runs').transaction(async () => {
         const row = await this.find(runId)
         if (row === undefined) throw new WorkflowsError('workflows_not_found')
         if (FINISHED.has(String(row['status']))) throw new WorkflowsError('workflows_run_finished')
@@ -278,7 +278,7 @@ export class RunService {
   async cancel(runId: string, actor: AuthUser | null = null): Promise<RunView> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return await packageModel('runs').transaction(async () => {
+        return await workflowModel('runs').transaction(async () => {
           const row = await this.find(runId)
           if (row === undefined) throw new WorkflowsError('workflows_not_found')
           if (FINISHED.has(String(row['status'])))
@@ -349,7 +349,7 @@ export class RunService {
     after: string | undefined,
     scan: number,
   ): Promise<Row[]> {
-    let query = packageModel('runs').query()
+    let query = workflowModel('runs').query()
     if (filter.workflow !== undefined) query = query.where('workflow', filter.workflow)
     if (filter.status !== undefined) query = query.where('status', filter.status)
     if (after !== undefined) query = query.where('id', '<', after)
@@ -363,7 +363,7 @@ export class RunService {
    * const events = await runs.events(run.id, false)
    */
   async events(runId: string, withData: boolean): Promise<RunEventView[]> {
-    const rows = await packageModel('events')
+    const rows = await workflowModel('events')
       .query()
       .where('subject', 'run')
       .where('subject_id', runId)
@@ -588,7 +588,7 @@ export class RunService {
     )
       failure = 'workflows_result_invalid'
     try {
-      return await packageModel('runs').transaction(async () => {
+      return await workflowModel('runs').transaction(async () => {
         const row = await this.find(runId)
         if (row === undefined || int(row['seq']) !== seq || row['status'] !== 'running') {
           log.info('workflows: a step result was dropped (the run moved on)')
@@ -743,10 +743,11 @@ export class RunService {
       | 'workflows.run.stalled',
     row: Row,
   ): Promise<void> {
-    await this.#deps.emit(type, {
+    // `version` is the payload's own (RFC-0041 §9); the definition's version is workflowVersion.
+    await this.#deps.emit(type, `run:${idOf(row)}:${int(row['seq'])}`, {
       runId: idOf(row),
       workflow: text(row['workflow']),
-      version: int(row['version']),
+      workflowVersion: int(row['version']),
       ...(row['error_code'] === null || row['error_code'] === undefined
         ? {}
         : { errorCode: text(row['error_code']) }),

@@ -6,6 +6,7 @@
  */
 import type { PolicyRegistry } from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
+import type { ModelCatalogLike } from './model-catalog.ts'
 import type { DefinitionRegistry } from './registry.ts'
 import type { WorkflowsSettings } from './settings.ts'
 
@@ -26,7 +27,7 @@ export type WorkflowsEvent =
  * The services' dependencies.
  *
  * @example
- * const deps: Deps = { settings, registry, now: () => clock.now(), logger, policies, emit, dispatch, tenancy: false }
+ * const deps: Deps = { settings, registry, now: () => clock.now(), logger, policies, catalog: () => undefined, emit, dispatch, tenancy: () => false }
  */
 export interface Deps {
   readonly settings: WorkflowsSettings
@@ -36,10 +37,23 @@ export interface Deps {
   readonly logger: Logger
   /** The app's policy registry. */
   readonly policies: () => PolicyRegistry
-  /** Emit a domain event once the current transaction commits (never for rolled-back work). */
-  readonly emit: (type: WorkflowsEvent, payload: Readonly<Record<string, unknown>>) => Promise<void>
+  /**
+   * The framework's model catalog when it is bound (framework 0.6+), else `undefined`: then
+   * machines use the definition's class and its policy by class name.
+   */
+  readonly catalog: () => ModelCatalogLike | undefined
+  /**
+   * Emit a domain event once the current transaction commits (never for rolled-back work). Every
+   * payload gets `version: 1` and `idempotencyKey` (RFC-0041 §9): `key` names the event log
+   * entry it reports (`"<subject>:<subjectId>:<seq>"`), so a consumer can drop repeats.
+   */
+  readonly emit: (
+    type: WorkflowsEvent,
+    key: string,
+    payload: Readonly<Record<string, unknown>>,
+  ) => Promise<void>
   /** Queue the advance job for a run once the current transaction commits. */
   readonly dispatch: (runId: string, delaySeconds: number) => Promise<void>
-  /** The app uses tenancy. */
-  readonly tenancy: boolean
+  /** Does the app use tenancy? Decided in the provider's `boot()` (the config until then). */
+  readonly tenancy: () => boolean
 }

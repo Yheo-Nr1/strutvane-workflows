@@ -57,8 +57,8 @@ describe('provider', () => {
   it('describes the approvals and runs screens on the configured path, and boots with screens off', async () => {
     const list = screens('/api/_flows')
     expect(list.map((r) => [r.screen.id, r.permission])).toEqual([
-      ['workflows.approvals', 'workflows.approvals'],
-      ['workflows.runs', 'workflows.runs'],
+      ['workflows.approvals', 'workflows.approvals.view'],
+      ['workflows.runs', 'workflows.runs.view'],
     ])
     expect(JSON.stringify(list)).toContain('/api/_flows/approvals')
     expect(JSON.stringify(list)).not.toContain('/api/_workflows')

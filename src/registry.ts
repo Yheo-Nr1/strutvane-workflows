@@ -31,8 +31,15 @@ export class DefinitionRegistry {
   readonly #machines = new Map<string, StateMachine<string, string, unknown>>()
   readonly #workflows = new Map<string, Map<number, WorkflowDefinition<JsonObject>>>()
 
-  constructor(limits: WorkflowLimits) {
+  readonly #tenancy: () => boolean
+
+  /**
+   * @param tenancy Whether the app uses tenancy, asked when a machine is registered (the
+   *   provider decides it in `boot()`).
+   */
+  constructor(limits: WorkflowLimits, tenancy: () => boolean) {
     this.#limits = limits
+    this.#tenancy = tenancy
   }
 
   /**
@@ -108,7 +115,7 @@ export class DefinitionRegistry {
     for (const transition of machine.transitions.values())
       if (transition.approval !== undefined && typeof transition.approval !== 'function')
         resolveApproval(transition.approval, this.#limits.maxDurationSeconds)
-    checkMachineModel(machine, false)
+    checkMachineModel(machine, false, this.#tenancy())
     this.#machines.set(machine.name, machine)
   }
 

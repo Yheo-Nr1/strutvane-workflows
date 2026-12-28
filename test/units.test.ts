@@ -9,12 +9,17 @@ import { MAX_DURATION_SECONDS, parseDuration } from '../src/duration.ts'
 import {
   definitionError,
   describe as describeError,
+  ISSUE_MESSAGES,
+  type IssueCode,
   invalid,
+  isConcurrencyFailure,
+  isDatabaseFailure,
   issue,
   isTenantRequired,
   isUniqueViolation,
   isWorkflowsError,
   PROBLEMS,
+  RUN_ERRORS,
   WorkflowsError,
 } from '../src/errors.ts'
 import {
@@ -486,7 +491,7 @@ describe('registry', () => {
   })
 
   it('registers machines and versions and finds the newest', () => {
-    const registry = new DefinitionRegistry(DEFAULT_LIMITS)
+    const registry = new DefinitionRegistry(DEFAULT_LIMITS, () => false)
     const v1 = defineWorkflow({ name: 'w', version: 1, steps: [sleep('s', 1)] })
     const v2 = defineWorkflow({ name: 'w', version: 2, steps: [sleep('s', 1)] })
     registry.register(machine, v1, v2, v1)
@@ -500,11 +505,10 @@ describe('registry', () => {
   })
 
   it('refuses duplicates, clashes and limits', () => {
-    const registry = new DefinitionRegistry({
-      ...DEFAULT_LIMITS,
-      maxSteps: 1,
-      maxDurationSeconds: 60,
-    })
+    const registry = new DefinitionRegistry(
+      { ...DEFAULT_LIMITS, maxSteps: 1, maxDurationSeconds: 60 },
+      () => false,
+    )
     registry.register(machine)
     const twin = defineStateMachine({
       name: 'm',
@@ -617,7 +621,16 @@ describe('errors and stored values', () => {
     expect(issue(['comment'], 'too_long', { max: 5 }, 'comment').message).toBe(
       'The comment may have at most 5 characters.',
     )
-    expect(issue([], 'nope').message).toBe('The value is invalid.')
+    // An issue code without a catalog message doesn't compile (never called).
+    // @ts-expect-error: 'nope' is not an IssueCode
+    const uncatalogued = () => issue([], 'nope')
+    expect(typeof uncatalogued).toBe('function')
+    for (const code of Object.keys(ISSUE_MESSAGES) as IssueCode[])
+      expect(issue([], code).message).not.toContain(':attribute')
+    for (const [name, entry] of Object.entries(RUN_ERRORS)) {
+      expect(name).toMatch(/^workflows_[a-z_]+$/)
+      expect(entry.hint.length).toBeGreaterThan(10)
+    }
     expect(definitionError('x').code).toBe('workflows_invalid_definition')
     for (const [name, problem] of Object.entries(PROBLEMS)) {
       expect(name).toMatch(/^workflows_[a-z_]+$/)
@@ -640,6 +653,48 @@ describe('errors and stored values', () => {
       code: 'queue_x',
     })
     expect(describeError(err('E', 'has space'))).toEqual({ error: 'E' })
+    // Only database and driver failures are "unavailable"; a bug is a 500.
+    const wrapped = (inner: Error) =>
+      Object.assign(new Error('x'), { name: 'OrmError', cause: inner })
+    for (const unavailable of [
+      err('Error', '08006'),
+      err('Error', '57P01'),
+      err('Error', '42P01'),
+      err('Error', 'ECONNREFUSED'),
+      err('Error', 'SQLITE_BUSY'),
+      err('Error', 'SQLITE_IOERR_WRITE'),
+      err('Error', 'ER_NO_SUCH_TABLE'),
+      err('ServiceUnavailableError'),
+      err('QueueError', 'queue_x'),
+      wrapped(err('Error', '53300')),
+      Object.assign(new Error('no such table: workflow_runs'), {
+        code: 'ERR_SQLITE_ERROR',
+        errcode: 1,
+      }),
+      Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 }),
+      Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 266 }),
+    ])
+      expect(isDatabaseFailure(unavailable)).toBe(true)
+    for (const bug of [
+      err('TypeError'),
+      err('Error', '23505'),
+      err('Error', '42601'),
+      Object.assign(new Error('near "x": syntax error'), { code: 'ERR_SQLITE_ERROR', errcode: 1 }),
+      Object.assign(new Error('x'), { code: 'ERR_SQLITE_ERROR' }),
+      'x',
+      null,
+    ])
+      expect(isDatabaseFailure(bug)).toBe(false)
+    for (const race of [
+      err('Error', '40001'),
+      err('Error', '40P01'),
+      err('Error', 'ER_LOCK_DEADLOCK'),
+      Object.assign(new Error('x'), { errno: 1213 }),
+      wrapped(err('Error', '40001')),
+    ])
+      expect(isConcurrencyFailure(race)).toBe(true)
+    expect(isConcurrencyFailure(err('Error', '23505'))).toBe(false)
+    expect(isConcurrencyFailure('x')).toBe(false)
     expect(describeError('str')).toEqual({ error: 'string' })
   })
 

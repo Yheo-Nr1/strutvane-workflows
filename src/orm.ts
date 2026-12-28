@@ -34,6 +34,7 @@ export interface RowQuery {
   where(column: string, operator: Operator, value: unknown): RowQuery
   whereIn(column: string, values: readonly unknown[]): RowQuery
   whereNull(column: string): RowQuery
+  whereNotNull(column: string): RowQuery
   orderBy(column: string, direction: 'asc' | 'desc'): RowQuery
   limit(count: number): RowQuery
   get(): Promise<Row[]>
@@ -78,9 +79,9 @@ const untyped = Model as unknown as UntypedModel
  * A model class for one of this package's tables.
  *
  * @example
- * const Run = packageModel('runs')
+ * const Run = workflowModel('runs')
  */
-export function packageModel(table: keyof typeof TABLES): RowModel {
+export function workflowModel(table: keyof typeof TABLES): RowModel {
   return untyped(TABLES[table])
 }
 
@@ -108,4 +109,14 @@ export function tableKnown(table: keyof typeof TABLES): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Are all of this package's tables in the app's schema (read from the schema snapshot, no query)?
+ *
+ * @example
+ * if (!tablesKnown()) return problem('workflows_unavailable')
+ */
+export function tablesKnown(): boolean {
+  return (Object.keys(TABLES) as (keyof typeof TABLES)[]).every((table) => tableKnown(table))
 }

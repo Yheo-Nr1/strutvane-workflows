@@ -55,6 +55,49 @@ export type RunErrorCode =
   | 'workflows_definition_changed'
   | 'workflows_limit_exceeded'
 
+/**
+ * What each run-level code means (shown with a run's `errorCode`; never with data).
+ *
+ * @example
+ * RUN_ERRORS.workflows_approval_rejected.title // 'An approval was rejected or expired'
+ */
+export const RUN_ERRORS: Readonly<
+  Record<RunErrorCode, { readonly title: string; readonly hint: string }>
+> = Object.freeze({
+  workflows_step_failed: {
+    title: 'A step failed on its last attempt',
+    hint: 'The app log (module workflows) names the step and the error; fix it and start a new run.',
+  },
+  workflows_step_timeout: {
+    title: 'A step ran longer than its timeout',
+    hint: 'Make the step finish within its timeout (1 to 75 seconds), or split it, and honour ctx.signal.',
+  },
+  workflows_result_invalid: {
+    title: 'A step returned a result that can not be stored',
+    hint: 'Return plain JSON within the size limit, without secret-looking keys.',
+  },
+  workflows_wait_timed_out: {
+    title: 'The event the run waited for did not come in time',
+    hint: 'Send the event with workflows().signal() before the wait times out, or give it a longer timeout.',
+  },
+  workflows_approval_rejected: {
+    title: 'An approval was rejected or expired',
+    hint: 'The approval history says who decided; start a new run to ask again.',
+  },
+  workflows_definition_missing: {
+    title: "The run's workflow version is no longer registered",
+    hint: 'Register that version again next to the new one: register(V1, V2). The run resumes on its own.',
+  },
+  workflows_definition_changed: {
+    title: "The run's workflow steps changed under the same version",
+    hint: 'Restore the old steps and register the change as a new version; the run resumes on its own.',
+  },
+  workflows_limit_exceeded: {
+    title: 'The run went past its change budget',
+    hint: 'Keep loops and retries within the limits in config/workflows.ts.',
+  },
+})
+
 /** One catalog entry: the HTTP status, the title and how to fix it. */
 export interface WorkflowsProblem {
   readonly status: number
@@ -177,12 +220,33 @@ export const PROBLEMS: Readonly<Record<WorkflowsErrorCode, WorkflowsProblem>> = 
 })
 
 /**
+ * Every issue code (RFC-0041 §7). Each has a catalog message, so an uncatalogued code doesn't
+ * compile.
+ *
+ * @example
+ * const code: IssueCode = 'too_long'
+ */
+export type IssueCode =
+  | 'required'
+  | 'invalid_type'
+  | 'unknown_key'
+  | 'empty'
+  | 'too_long'
+  | 'invalid_characters'
+  | 'not_json'
+  | 'too_deep'
+  | 'too_large'
+  | 'secret_key'
+  | 'reserved_key'
+  | 'schema'
+
+/**
  * Issue codes and their messages (`:attribute` is the field's label, `:max` a limit of ours).
  *
  * @example
  * ISSUE_MESSAGES.too_long // 'The :attribute may have at most :max characters.'
  */
-export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+export const ISSUE_MESSAGES: Readonly<Record<IssueCode, string>> = Object.freeze({
   required: 'The :attribute is required.',
   invalid_type: 'The :attribute has the wrong type.',
   unknown_key: 'This field is not accepted.',
@@ -208,11 +272,11 @@ export const MAX_ISSUES = 20
  */
 export function issue(
   path: readonly (string | number)[],
-  code: string,
+  code: IssueCode,
   params: Readonly<Record<string, string | number>> = {},
   attribute = 'value',
 ): ValidationIssue {
-  let message = ISSUE_MESSAGES[code] ?? 'The :attribute is invalid.'
+  let message: string = ISSUE_MESSAGES[code]
   for (const [name, value] of Object.entries({ attribute, ...params }))
     message = message.replaceAll(`:${name}`, String(value))
   return {
@@ -319,6 +383,108 @@ export function isUniqueViolation(error: unknown): boolean {
     code === 'SQLITE_CONSTRAINT_UNIQUE' ||
     code === 'ER_DUP_ENTRY'
   )
+}
+
+/** The error and its causes, at most five deep (drivers' errors arrive wrapped by the ORM). */
+function* chain(error: unknown): Generator<Error> {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    yield current
+    current = (current as { readonly cause?: unknown }).cause
+  }
+}
+
+function codeOf(error: Error): unknown {
+  return (error as { readonly code?: unknown }).code
+}
+
+/**
+ * Did the database end a transaction because it raced another one: a deadlock or a
+ * serialization failure (PostgreSQL `40001` / `40P01`, MySQL 1213 / 1205)? A transition answers
+ * these like a lost compare-and-set: `409 workflows_state_conflict`, retry after reading again.
+ *
+ * @example
+ * if (isConcurrencyFailure(error)) throw new WorkflowsError('workflows_state_conflict')
+ */
+export function isConcurrencyFailure(error: unknown): boolean {
+  for (const link of chain(error)) {
+    const code = codeOf(link)
+    const errno = (link as { readonly errno?: unknown }).errno
+    if (
+      code === '40001' ||
+      code === '40P01' ||
+      code === 'ER_LOCK_DEADLOCK' ||
+      code === 'ER_LOCK_WAIT_TIMEOUT' ||
+      errno === 1213 ||
+      errno === 1205
+    )
+      return true
+  }
+  return false
+}
+
+/** SQLSTATE classes of connection and server failures (08, 53, 57, 58) and a missing table. */
+const SQLSTATE_UNAVAILABLE = /^(?:08|53|57|58)[0-9A-Z]{3}$|^42P01$/
+
+/** Driver and network codes of the same failures. */
+const DRIVER_UNAVAILABLE = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CANTOPEN',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'PROTOCOL_CONNECTION_LOST',
+  'ER_CON_COUNT_ERROR',
+  'ER_NO_SUCH_TABLE',
+  'ER_SERVER_SHUTDOWN',
+])
+
+/** Framework errors that mean the database or a driver could not serve the request. */
+const UNAVAILABLE_NAMES = new Set([
+  'ServiceUnavailableError',
+  'QueryAbortedError',
+  'StatementCancelledError',
+  'QueueError',
+])
+
+/** SQLite primary result codes of the same failures: busy, locked, I/O, full, can't open. */
+const SQLITE_UNAVAILABLE = new Set([5, 6, 10, 13, 14])
+
+/**
+ * A `node:sqlite` error for one of those, or for a missing table (the generic code 1, told apart
+ * by its fixed message prefix; the message is only classified, never logged or returned).
+ */
+function isSqliteUnavailable(error: Error): boolean {
+  if (codeOf(error) !== 'ERR_SQLITE_ERROR') return false
+  const errcode = (error as { readonly errcode?: unknown }).errcode
+  if (typeof errcode !== 'number') return false
+  if (SQLITE_UNAVAILABLE.has(errcode & 0xff)) return true
+  return errcode === 1 && error.message.startsWith('no such table')
+}
+
+/**
+ * Is `error` a database or driver failure (unreachable, overloaded, a missing table, a queue
+ * driver error)? Only these answer `503 workflows_unavailable`; any other unexpected error goes to
+ * the framework's `500`, so a bug is never reported as "try again later".
+ *
+ * @example
+ * if (isDatabaseFailure(error)) return problem('workflows_unavailable')
+ */
+export function isDatabaseFailure(error: unknown): boolean {
+  for (const link of chain(error)) {
+    if (UNAVAILABLE_NAMES.has(link.name) || isSqliteUnavailable(link)) return true
+    const code = codeOf(link)
+    if (typeof code !== 'string') continue
+    if (SQLSTATE_UNAVAILABLE.test(code) || DRIVER_UNAVAILABLE.has(code)) return true
+    if (code.startsWith('SQLITE_IOERR')) return true
+  }
+  return false
 }
 
 /**

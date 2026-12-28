@@ -21,7 +21,7 @@ import type { Deps } from './deps.ts'
 import { invalid, issue, isUniqueViolation, WorkflowsError } from './errors.ts'
 import type { JsonObject, JsonValue } from './json.ts'
 import { UUID } from './names.ts'
-import { packageModel, type Row } from './orm.ts'
+import { type Row, workflowModel } from './orm.ts'
 import { actorOf } from './policy.ts'
 import {
   appendEvent,
@@ -123,7 +123,7 @@ export class ApprovalService {
   ): Promise<Row> {
     const now = this.#deps.now()
     const deadline = spec.deadlineSeconds === null ? null : now + spec.deadlineSeconds * 1000
-    const row = await packageModel('approvals').forceCreate({
+    const row = await workflowModel('approvals').forceCreate({
       subject: subject.kind,
       run_id: subject.kind === 'run' ? subject.runId : null,
       step: subject.kind === 'run' ? subject.step : null,
@@ -150,7 +150,7 @@ export class ApprovalService {
     const id = idOf(row)
     await appendEvent('approval', id, 1, 'requested', { actorId: requestedBy, data })
     if (deadline !== null) await setTimer('deadline', id, deadline)
-    await this.#deps.emit('workflows.approval.requested', {
+    await this.#deps.emit('workflows.approval.requested', `approval:${id}:1`, {
       approvalId: id,
       subject: subject.kind,
       assignees: { users: [...spec.assignees.users], roles: [...spec.assignees.roles] },
@@ -168,7 +168,7 @@ export class ApprovalService {
    */
   async find(id: string): Promise<Row | undefined> {
     if (!UUID.test(id)) return undefined
-    return packageModel('approvals').query().find(id)
+    return workflowModel('approvals').query().find(id)
   }
 
   /**
@@ -184,7 +184,7 @@ export class ApprovalService {
 
   /** What was stored with the request (its first event's data). */
   async requestData(id: string): Promise<JsonObject> {
-    const first = await packageModel('events')
+    const first = await workflowModel('events')
       .query()
       .where('subject', 'approval')
       .where('subject_id', id)
@@ -202,7 +202,7 @@ export class ApprovalService {
     recordId: string,
     transition: string,
   ): Promise<Row | undefined> {
-    return packageModel('approvals')
+    return workflowModel('approvals')
       .query()
       .where('machine', machine)
       .where('record_id', recordId)
@@ -258,7 +258,7 @@ export class ApprovalService {
       // after their time is up, even when the scheduler is late or down.
       await this.onDeadline(id)
       try {
-        return await packageModel('approvals').transaction(async () => {
+        return await workflowModel('approvals').transaction(async () => {
           const row = await this.find(id)
           if (row === undefined || !this.mayView(row, user))
             throw new WorkflowsError('workflows_not_found')
@@ -295,7 +295,7 @@ export class ApprovalService {
   async onDeadline(id: string): Promise<Row | undefined> {
     if (!UUID.test(id)) return undefined
     try {
-      return await packageModel('approvals').transaction(async () => {
+      return await workflowModel('approvals').transaction(async () => {
         const row = await this.find(id)
         if (row === undefined || row['status'] !== 'pending') {
           await clearTimers(id, ['deadline'])
@@ -327,7 +327,7 @@ export class ApprovalService {
           await row.save()
           if (seconds === null) await clearTimers(id, ['deadline'])
           else await setTimer('deadline', id, now + seconds * 1000)
-          await this.#deps.emit('workflows.approval.escalated', {
+          await this.#deps.emit('workflows.approval.escalated', `approval:${id}:${seq}`, {
             approvalId: id,
             subject: row['subject'],
             assignees: { users: strings(esc.users ?? null), roles: strings(esc.roles ?? null) },
@@ -352,7 +352,7 @@ export class ApprovalService {
    * await approvals.cancelForRun(runId)
    */
   async cancelForRun(runId: string): Promise<void> {
-    const rows = await packageModel('approvals')
+    const rows = await workflowModel('approvals')
       .query()
       .where('run_id', runId)
       .where('status', 'pending')
@@ -386,7 +386,7 @@ export class ApprovalService {
     let scanned = 0
     let exhausted = false
     while (data.length < limit && scanned < MAX_SCAN) {
-      let query = packageModel('approvals').query()
+      let query = workflowModel('approvals').query()
       if (status === 'pending') query = query.where('status', 'pending')
       else if (status === 'decided') query = query.where('status', '!=', 'pending')
       if (after !== undefined) query = query.where('id', '<', after)
@@ -448,7 +448,7 @@ export class ApprovalService {
     row['seq'] = seq
     await row.save()
     await clearTimers(id, ['deadline'])
-    await this.#deps.emit('workflows.approval.decided', {
+    await this.#deps.emit('workflows.approval.decided', `approval:${id}:${seq}`, {
       approvalId: id,
       decision: status,
       decidedBy: by,

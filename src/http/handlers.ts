@@ -19,7 +19,9 @@
  * current tenant in a tenancy app every route answers `403 workflows_tenant_required` first.
  *
  * Errors the framework raises about the request itself (415, 413, malformed JSON) are left to its
- * own rendering; anything unexpected is logged by name only and answered `503 workflows_unavailable`.
+ * own rendering. Missing workflow tables, and database or driver failures, are logged by name only
+ * and answered `503 workflows_unavailable`; any other error goes to the framework's `500`, so a bug
+ * is never reported as "try again later".
  *
  * @module
  */
@@ -27,10 +29,16 @@ import type { AuthUser, HttpContext, PolicyRegistry } from '@strutvane/framework
 import type { Logger } from '@strutvane/framework/contracts'
 import { currentTenant } from '@strutvane/framework/database'
 import { type ApprovalView, viewOf as approvalView, MAX_SCAN } from '../approvals.ts'
-import { describe, isTenantRequired, isWorkflowsError, WorkflowsError } from '../errors.ts'
+import {
+  describe,
+  isDatabaseFailure,
+  isTenantRequired,
+  isWorkflowsError,
+  WorkflowsError,
+} from '../errors.ts'
 import type { StateMachine } from '../machine.ts'
 import { DEFINITION_NAME, TRANSITION_NAME } from '../names.ts'
-import type { Row } from '../orm.ts'
+import { type Row, tablesKnown } from '../orm.ts'
 import { mayRun } from '../policy.ts'
 import type { WorkflowsService } from '../service.ts'
 import { idOf } from '../store.ts'
@@ -47,13 +55,13 @@ import { json, list, problem, problemFrom } from './respond.ts'
  * What the handlers need.
  *
  * @example
- * createHandlers({ service, policies: () => app.make(PolicyRegistryToken), logger, tenancy: false })
+ * createHandlers({ service, policies: () => app.make(PolicyRegistryToken), logger, tenancy: () => false })
  */
 export interface HandlerOptions {
   readonly service: WorkflowsService
   readonly policies: () => PolicyRegistry
   readonly logger: Logger
-  readonly tenancy: boolean
+  readonly tenancy: () => boolean
 }
 
 /** The route handlers. */
@@ -85,13 +93,14 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
   ): Promise<Response> => {
     try {
       if (ctx.user === null) return problem('workflows_unauthenticated')
-      if (options.tenancy && currentTenant() === undefined)
+      if (options.tenancy() && currentTenant() === undefined)
         return problem('workflows_tenant_required')
+      if (!tablesKnown()) return problem('workflows_unavailable')
       return await work(ctx.user, options.policies())
     } catch (error) {
       if (isWorkflowsError(error)) return problemFrom(error)
       if (isTenantRequired(error)) return problem('workflows_tenant_required')
-      if (isRequestError(error)) throw error
+      if (!isDatabaseFailure(error)) throw error
       options.logger.warn('workflows: a request failed', describe(error))
       return problem('workflows_unavailable')
     }
@@ -253,10 +262,4 @@ export function createHandlers(options: HandlerOptions): WorkflowsHandlers {
  */
 async function bodyOf(ctx: HttpContext): Promise<unknown> {
   return ctx.request.body === null ? undefined : ctx.body()
-}
-
-function isRequestError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  const status = (error as { readonly status?: unknown }).status
-  return typeof status === 'number' && status >= 400 && status < 500
 }

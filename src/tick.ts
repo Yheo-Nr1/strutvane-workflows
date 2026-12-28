@@ -13,6 +13,7 @@
 import { runWithoutTenant, runWithTenant } from '@strutvane/framework/database'
 import type { Deps } from './deps.ts'
 import { describe } from './errors.ts'
+import { UUID } from './names.ts'
 import { type DueTimer, dropTimer, dueTimers, postponeTimer } from './store.ts'
 
 /** What one tick did. */
@@ -70,19 +71,23 @@ export async function tick(deps: Deps, actions: TickActions): Promise<TickResult
   return { due: due.length, woken, deadlines, failed }
 }
 
+/**
+ * Act on a timer inside its tenant. A timer that can't be acted on safely is logged and dropped,
+ * so it doesn't come back every minute and use up the batch: one without a tenant in a tenancy
+ * app (never act outside a tenant), or one whose tenant key is not a tenant id (tenant ids are
+ * lowercase UUIDs; such a row was not written by this package).
+ */
 async function inTenant(deps: Deps, timer: DueTimer, work: () => Promise<void>): Promise<void> {
-  if (timer.tenantKey !== null) return runWithTenant(timer.tenantKey, work)
-  if (deps.tenancy) {
-    // A tenancy app's timer without a tenant can't be acted on safely: never act outside one.
-    // Dropped, so it doesn't come back every minute and use up the batch.
-    deps.logger.warn('workflows: a timer has no tenant; dropped', {
-      kind: timer.kind,
-      subjectId: timer.subjectId,
-    })
-    await runWithoutTenant('workflows: drop a tenant-less timer of the global index', () =>
-      dropTimer(timer.id),
-    )
-    return
-  }
-  return work()
+  if (timer.tenantKey !== null && UUID.test(timer.tenantKey))
+    return runWithTenant(timer.tenantKey, work)
+  if (timer.tenantKey === null && !deps.tenancy()) return work()
+  deps.logger.warn(
+    timer.tenantKey === null
+      ? 'workflows: a timer has no tenant; dropped'
+      : 'workflows: a timer has an invalid tenant key; dropped',
+    { kind: timer.kind, subjectId: timer.subjectId },
+  )
+  await runWithoutTenant('workflows: drop a timer of the global index it can not act on', () =>
+    dropTimer(timer.id),
+  )
 }

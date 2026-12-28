@@ -3,13 +3,14 @@
  * doubt denies (ADR-0008's spirit: only a literal `true` allows; a missing policy, a missing
  * method or a throw denies).
  *
- * - **Records of a state machine:** `view` and `transition<Name>` on the model's own policy.
+ * - **Records of a state machine:** `view` and `transition<Name>` on the policy the model catalog
+ *   names (framework 0.6+), else the model's policy by class name.
  * - **Runs:** `viewAny`, `view`, `viewResults` and `cancel` on `WorkflowRun`.
  * - **Approvals:** not a policy: the assignment decides (see `approvals.ts`).
  *
  * @module
  */
-import type { AuthUser, PolicyRegistry } from '@strutvane/framework'
+import { type AuthUser, allows, type Policy, type PolicyRegistry } from '@strutvane/framework'
 import { RUN_TARGET } from './names.ts'
 import type { ModelClassLike } from './orm.ts'
 
@@ -28,6 +29,26 @@ export async function mayRecord(
 ): Promise<boolean> {
   try {
     return (await registry.allows({ name: model.name }, ability, user, record)) === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * May `user` do `ability` to `record` under `policy` (the one the model catalog names)? Only a
+ * literal `true` allows; a missing method or a throw denies.
+ *
+ * @example
+ * await mayUnder(entry.policy, 'view', ctx.user, invoice)
+ */
+export async function mayUnder(
+  policy: Policy<unknown>,
+  ability: string,
+  user: AuthUser | null,
+  record: object,
+): Promise<boolean> {
+  try {
+    return (await allows(policy, ability, user, record)) === true
   } catch {
     return false
   }

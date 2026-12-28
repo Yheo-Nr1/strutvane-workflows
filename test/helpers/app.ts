@@ -176,6 +176,13 @@ export const Gadget: TestModel = (() => {
   return Gadget as unknown as TestModel
 })()
 
+/** A model on a table that is never tenant-scoped (`{ global: true }` in a tenancy app). */
+export const Note: TestModel = (() => {
+  const Base = untyped('notes') as unknown as Ctor
+  class Note extends Base {}
+  return Note as unknown as TestModel
+})()
+
 /** The app's `Contract` model (UUID ids). */
 export const Contract: TestModel = (() => {
   const Base = untyped('contracts') as unknown as Ctor
@@ -233,6 +240,7 @@ export default migration({
 ${tenancy ? '      t.tenant()\n' : ''}      t.string('status').default('draft')
       t.integer('total').default(0)
       t.string('owner_id').nullable()
+      t.string('phase').default('a')
       t.timestamps()
     })
     schema.create('contracts', (t) => {
@@ -243,8 +251,13 @@ ${tenancy ? '      t.tenant()\n' : ''}      t.string('state').default('draft')
       t.uuid('code').primary()
 ${tenancy ? '      t.tenant()\n' : ''}      t.string('state').default('draft')
     })
+    schema.create('notes', (t) => {
+      t.id()
+      t.string('state').default('draft')
+    }${tenancy ? ', { global: true }' : ''})
   },
   down(schema) {
+    schema.dropIfExists('notes')
     schema.dropIfExists('gadgets')
     schema.dropIfExists('contracts')
     schema.dropIfExists('invoices')
@@ -304,8 +317,10 @@ export interface WorkflowsAppOptions {
   readonly tables?: boolean
   /** Run as a non-owner role after migrating (PostgreSQL: row-level security applies). */
   readonly runtimeRole?: boolean
-  /** Leave config/queue.ts out (default: a memory connection). */
+  /** Leave config/queue.ts out (default: a memory connection, plus an unused database one). */
   readonly queue?: boolean
+  /** Build the tables for this tenancy instead of the app's (a mismatched install). */
+  readonly tablesTenancy?: boolean
 }
 
 /** What {@link workflowsApp} returns. */
@@ -350,7 +365,7 @@ export async function workflowsApp(options: WorkflowsAppOptions = {}): Promise<W
   const basePath = tempDir('workflows-app-')
   mkdirSync(join(basePath, 'storage', 'framework'), { recursive: true })
   mkdirSync(join(basePath, 'storage', 'logs'), { recursive: true })
-  const replay = await replayFor(tenancy)
+  const replay = await replayFor(options.tablesTenancy ?? tenancy)
   const connection =
     engine === 'sqlite'
       ? new Connection(sqliteDriver(':memory:'))
@@ -418,7 +433,7 @@ export async function workflowsApp(options: WorkflowsAppOptions = {}): Promise<W
         : {
             queue: defineConfig(() => ({
               default: 'memory',
-              connections: { memory: { driver: 'memory' } },
+              connections: { memory: { driver: 'memory' }, database: { driver: 'database' } },
             })),
           }),
       ...(settings === null ? {} : { workflows: defineConfig(() => settings) }),

@@ -24,6 +24,7 @@ import {
   type TransitionResult,
 } from './machines.ts'
 import type { Row } from './orm.ts'
+import { type PruneResult, pruneRuns } from './prune.ts'
 import { type Definition, DefinitionRegistry } from './registry.ts'
 import { type AdvanceOutcome, RunService, type RunView, type StartOptions } from './runs.ts'
 import { type TickResult, tick } from './tick.ts'
@@ -48,7 +49,7 @@ export class WorkflowsService {
   readonly #deps: Deps
 
   constructor(deps: Omit<Deps, 'registry'>) {
-    this.registry = new DefinitionRegistry(deps.settings.limits)
+    this.registry = new DefinitionRegistry(deps.settings.limits, deps.tenancy)
     const full: Deps = { ...deps, registry: this.registry }
     this.#deps = full
     this.approvals = new ApprovalService(full, (row, decider) => this.#decided(row, decider))
@@ -209,6 +210,21 @@ export class WorkflowsService {
         await this.approvals.onDeadline(approvalId)
       },
     })
+  }
+
+  /**
+   * Clear the personal data of runs (of the current tenant) finished more than `days` ago; keep
+   * the audit rows (what `workflows:prune` runs; RFC-0041 §6.1).
+   *
+   * @example
+   * await workflows().prune(90)
+   */
+  async prune(days: number, options: { readonly dryRun?: boolean } = {}): Promise<PruneResult> {
+    if (!Number.isSafeInteger(days) || days < 1)
+      throw new WorkflowsError('workflows_invalid_config', {
+        message: 'prune(days): days must be a whole number of days, at least 1.',
+      })
+    return pruneRuns(this.#deps.now() - days * 86_400_000, { dryRun: options.dryRun === true })
   }
 
   async #decided(row: Row, decider: AuthUser | null): Promise<void> {

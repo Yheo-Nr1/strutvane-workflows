@@ -2,8 +2,10 @@
  * The admin screens (RFC-0041 §8), registered through the framework's screen registry
  * (RFC-0016). No UI code ships: `@strutvane/ui` renders the descriptors.
  *
- * - `workflows.approvals`: the signed-in actor's approvals (tabs Pending / Decided).
- * - `workflows.runs`: runs, with status and workflow filters and the event log in the detail.
+ * - `workflows.approvals` (permission `workflows.approvals.view`): the signed-in actor's approvals
+ *   (tabs Pending / Decided).
+ * - `workflows.runs` (permission `workflows.runs.view`): runs, with status and workflow filters and
+ *   the event log in the detail.
  *
  * Each needs its permission from the app's `PermissionProvider` (denied when none is bound), and
  * every endpoint checks access again itself. Deciding from the admin needs a row action, which
@@ -34,7 +36,7 @@ export function screens(path: string): readonly ScreenRegistration[] {
   return [
     {
       audience: 'any',
-      permission: 'workflows.approvals',
+      permission: 'workflows.approvals.view',
       screen: {
         id: 'workflows.approvals',
         type: 'table-timeline',
@@ -120,7 +122,7 @@ export function screens(path: string): readonly ScreenRegistration[] {
     },
     {
       audience: 'any',
-      permission: 'workflows.runs',
+      permission: 'workflows.runs.view',
       screen: {
         id: 'workflows.runs',
         type: 'table-timeline',

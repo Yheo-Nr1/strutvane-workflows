@@ -204,18 +204,18 @@ describe.each(engines)('state machines on %s', (engine) => {
   it('refuses a transition that lost the race (the history seq is the compare-and-set)', async () => {
     const { t, invoice, reload, codeOf } = await setup(engine)
     const { defineStateMachine } = await import('../src/machine.ts')
-    const { packageModel } = await import('../src/orm.ts')
+    const { workflowModel } = await import('../src/orm.ts')
     // A competing writer commits the same seq after this one read it: simulated in the before
     // hook, which runs between reading the last seq and writing the history row.
     const Racer = defineStateMachine({
       name: 'racer',
       model: InvoiceStatus.model as never,
-      column: 'owner_id',
+      column: 'phase',
       states: ['a', 'b'],
       transitions: { swap: { from: 'a', to: 'b' } },
       before: {
         swap: async ({ record }) => {
-          await packageModel('transitions').forceCreate({
+          await workflowModel('transitions').forceCreate({
             machine: 'racer',
             record_id: String((record as Row)['id']),
             seq: 1,
@@ -229,13 +229,13 @@ describe.each(engines)('state machines on %s', (engine) => {
     await t.as(undefined, async (s) => {
       s.register(Racer)
     })
-    const row = await invoice({ owner_id: 'a' })
+    const row = await invoice({ phase: 'a' })
     expect(
       await codeOf(
         t.as(undefined, (s) => s.transition(Racer, row, 'swap', { actor: null, trusted: true })),
       ),
     ).toBe('workflows_state_conflict')
-    expect((await reload(row['id']))['owner_id']).toBe('a')
+    expect((await reload(row['id']))['phase']).toBe('a')
     const history = await t.raw(sql`SELECT count(*) AS n FROM workflow_transitions`)
     expect(Number(history[0]?.['n'])).toBe(0)
   })

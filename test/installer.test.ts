@@ -164,4 +164,37 @@ describe('installer', () => {
       )
     },
   )
+
+  it('refuses, before writing anything, when the app already declares one of the tables', async () => {
+    const root = skeleton(false)
+    writeFileSync(
+      join(root, 'database', 'migrations', '2026_01_01_000000_create_runs.ts'),
+      "export default migration({ up(schema) { schema.create('workflow_runs', (t) => { t.id() }) } })\n",
+    )
+    mkdirSync(join(root, 'app', 'models'), { recursive: true })
+    writeFileSync(
+      join(root, 'app', 'models', 'timer.ts'),
+      "export class Timer extends Model('workflow_timers') {}\n",
+    )
+    await expect(runInstaller(installer, { projectRoot: root })).rejects.toThrow(
+      /already has a table "workflow_runs".*Also: "workflow_timers"/s,
+    )
+    for (const path of [CONFIG_PATH, POLICY_PATH, MIGRATION_PATH])
+      expect(() => read(root, path)).toThrow()
+    // Its own migration never counts as a clash: a second install still passes.
+    const clean = skeleton(false)
+    await runInstaller(installer, { projectRoot: clean })
+    await runInstaller(installer, { projectRoot: clean })
+    expect(read(clean, MIGRATION_PATH)).toContain('workflow_runs')
+  })
+
+  it('finds every way an app declares a table, and nothing else', async () => {
+    const { workflowTablesIn } = await import('../src/install/clash.ts')
+    expect(workflowTablesIn("schema.create('workflow_runs', (t) => {})")).toEqual(['workflow_runs'])
+    expect(workflowTablesIn('schema.rename("old", "workflow_events")')).toEqual(['workflow_events'])
+    expect(
+      workflowTablesIn('CREATE TABLE IF NOT EXISTS public."Workflow_Approvals" (id int)'),
+    ).toEqual(['workflow_approvals'])
+    expect(workflowTablesIn("t.json('workflow_runs'); const x = 'workflow_timers'")).toEqual([])
+  })
 })

@@ -245,7 +245,7 @@ describe.each(engines)('approvals on %s', (engine) => {
       const Gated = defineStateMachine({
         name: 'gated',
         model: InvoiceStatus.model as never,
-        column: 'owner_id',
+        column: 'phase',
         states: ['a', 'b'],
         transitions: {
           go: {
@@ -259,7 +259,7 @@ describe.each(engines)('approvals on %s', (engine) => {
       await t.run(async (s) => {
         s.register(Gated)
       })
-      const invoice = await submitted(t, { owner_id: 'a' })
+      const invoice = await submitted(t, { phase: 'a' })
       const asked = await t.run((s) =>
         s.transition(Gated, invoice, 'go', { actor: null, trusted: true }),
       )
@@ -267,7 +267,7 @@ describe.each(engines)('approvals on %s', (engine) => {
       await t.run((s) =>
         s.decide(asked.kind === 'approval' ? asked.approval.id : '', actor('5'), 'approve'),
       )
-      expect((await t.app.run(() => Invoice.find(invoice['id'])))?.['owner_id']).toBe('a')
+      expect((await t.app.run(() => Invoice.find(invoice['id'])))?.['phase']).toBe('a')
     })
   })
 })

@@ -3,25 +3,42 @@
  *
  * The order of checks is fixed and fails closed: `view` on the record (else 404, the same as a
  * missing record), `transition<Name>` (else 403), the current state in `from` (else 409), the
- * guard returning a literal `true` (else 409). A transition is one transaction: the history row
- * with `seq + 1` is the compare-and-set (unique `(machine, record_id, seq)`), so of two racing
- * transitions one commits and the other answers `workflows_state_conflict`.
+ * reason, the guard returning a literal `true` (else 409).
+ *
+ * **Which class and policy:** with the framework's model catalog bound (0.6+), the machine's
+ * class must be the one the catalog names for its table, and `view` / `transition<Name>` are
+ * asked of the catalog's policy (the one the app's own API serves the table under); an unknown,
+ * ambiguous or admin-only table, or another class, answers 404 and is logged once. On 0.5.8 the
+ * definition's class is used with its policy by class name.
+ *
+ * **The compare-and-set:** a transition is one transaction that reads the record's last history
+ * `seq` **before** loading the record, so under PostgreSQL's READ COMMITTED the record it then
+ * loads reflects every transition committed up to that `seq`. It inserts the history row with
+ * that `seq + 1`: the unique `(machine, record_id, seq)` lets one of two racing transitions
+ * commit; the other, and a deadlock or serialization failure, answers `workflows_state_conflict`.
  *
  * @module
  */
 import { createHash } from 'node:crypto'
-import type { AuthUser } from '@strutvane/framework'
+import type { AuthUser, Policy } from '@strutvane/framework'
 import { afterCommit } from '@strutvane/framework/database'
 import { type ResolvedApproval, resolveApproval } from './approval-spec.ts'
 import type { ApprovalService, ApprovalView } from './approvals.ts'
 import { viewOf as approvalView } from './approvals.ts'
 import type { Deps } from './deps.ts'
-import { describe, invalid, issue, isUniqueViolation, WorkflowsError } from './errors.ts'
+import {
+  describe,
+  invalid,
+  isConcurrencyFailure,
+  issue,
+  isUniqueViolation,
+  WorkflowsError,
+} from './errors.ts'
 import type { ResolvedTransition, StateMachine, TransitionContext } from './machine.ts'
 import { checkMachineModel } from './model-check.ts'
 import { RECORD_ID } from './names.ts'
-import { appModel, packageModel, type Row } from './orm.ts'
-import { actorOf, mayRecord } from './policy.ts'
+import { appModel, type Row, workflowModel } from './orm.ts'
+import { actorOf, mayRecord, mayUnder } from './policy.ts'
 import { appendEvent, idOf, int, iso, tenantNow, text } from './store.ts'
 import { cleanText } from './text.ts'
 
@@ -59,6 +76,13 @@ export type TransitionOptions =
   | { readonly actor: AuthUser | null; readonly reason?: string; readonly trusted?: false }
   | { readonly actor: null; readonly trusted: true; readonly reason?: string }
 
+/**
+ * Who answers `view` and `transition<Name>` for a machine's records: the catalog's policy
+ * (framework 0.6+), `null` for the class-name lookup (0.5.8), or `'refused'` when the catalog
+ * doesn't name the machine's class for its table (every check then denies).
+ */
+type Authority = { readonly policy: Policy<unknown> } | null | 'refused'
+
 /** What a transition request did. */
 export type TransitionResult =
   | { readonly kind: 'applied'; readonly state: string; readonly entry: HistoryEntry }
@@ -74,6 +98,7 @@ export class MachineService {
   readonly #deps: Deps
   readonly #approvals: () => ApprovalService
   readonly #modelsChecked = new WeakSet<object>()
+  readonly #catalogWarned = new Set<string>()
 
   constructor(deps: Deps, approvals: () => ApprovalService) {
     this.#deps = deps
@@ -103,8 +128,42 @@ export class MachineService {
   /** Check the machine's model once (fail closed: before its first use). */
   #checked(machine: StateMachine<string, string, unknown>): void {
     if (this.#modelsChecked.has(machine)) return
-    checkMachineModel(machine, true)
+    checkMachineModel(machine, true, this.#deps.tenancy())
     this.#modelsChecked.add(machine)
+  }
+
+  /**
+   * The policy that decides for `machine`'s records (see the module docs). Asked at first use, not
+   * at boot: the catalog can't be read before the kernel boots.
+   */
+  async #authority(machine: StateMachine<string, string, unknown>): Promise<Authority> {
+    const catalog = this.#deps.catalog()
+    if (catalog === undefined) return null
+    let entry: Awaited<ReturnType<typeof catalog.forTable>>
+    try {
+      entry = await catalog.forTable(machine.table)
+    } catch (error) {
+      // Fail closed, and ask again next time (a build failure isn't kept by the framework either).
+      this.#deps.logger.warn('workflows: the model catalog could not be read', {
+        machine: machine.name,
+        ...describe(error),
+      })
+      return 'refused'
+    }
+    if (entry !== undefined && entry.model === machine.model) return { policy: entry.policy }
+    if (!this.#catalogWarned.has(machine.name)) {
+      this.#catalogWarned.add(machine.name)
+      this.#deps.logger.warn(
+        "workflows: a state machine's table is not served under its class; its records are refused",
+        {
+          machine: machine.name,
+          table: machine.table,
+          reason: entry === undefined ? 'unknown_or_admin_only' : 'other_class',
+          hint: "Serve the table with the machine's model class (a ResourceController, or app.make(ModelCatalogToken).register(Model)), and use that class in defineStateMachine.",
+        },
+      )
+    }
+    return 'refused'
   }
 
   /**
@@ -121,13 +180,16 @@ export class MachineService {
   ): Promise<
     { readonly state: string | null; readonly transitions: AvailableTransition[] } | undefined
   > {
+    const authority = await this.#authority(machine)
+    if (authority === 'refused') return undefined
     const record = await this.load(machine, id)
-    if (record === undefined || !(await this.#may(machine, 'view', actor, record))) return undefined
+    if (record === undefined || !(await this.#may(authority, machine, 'view', actor, record)))
+      return undefined
     const state = stateOf(record, machine)
     const transitions: AvailableTransition[] = []
     for (const transition of machine.transitions.values()) {
       if (state === null || !transition.from.has(state)) continue
-      if (!(await this.#may(machine, transition.ability, actor, record))) continue
+      if (!(await this.#may(authority, machine, transition.ability, actor, record))) continue
       if (!(await this.#guard(machine, transition, record, state, actor, null))) continue
       transitions.push({
         name: transition.name,
@@ -154,9 +216,12 @@ export class MachineService {
     before: number | undefined,
     limit: number,
   ): Promise<{ readonly data: HistoryEntry[]; readonly nextCursor: string | null } | undefined> {
+    const authority = await this.#authority(machine)
+    if (authority === 'refused') return undefined
     const record = await this.load(machine, id)
-    if (record === undefined || !(await this.#may(machine, 'view', actor, record))) return undefined
-    let query = packageModel('transitions')
+    if (record === undefined || !(await this.#may(authority, machine, 'view', actor, record)))
+      return undefined
+    let query = workflowModel('transitions')
       .query()
       .where('machine', machine.name)
       .where('record_id', keyText(record))
@@ -175,8 +240,8 @@ export class MachineService {
    * an approval is created (or the pending one returned) and the result is `{ kind: 'approval' }`.
    *
    * @throws WorkflowsError `workflows_not_found`, `workflows_forbidden`,
-   *   `workflows_invalid_transition`, `workflows_transition_blocked`, `workflows_state_conflict`,
-   *   `workflows_validation_failed` (reason)
+   *   `workflows_invalid_transition`, `workflows_transition_blocked`, `workflows_state_conflict`
+   *   (a lost race, a deadlock or a serialization failure), `workflows_validation_failed` (reason)
    * @example
    * await machines.transition(InvoiceStatus, invoice.id, 'void', { actor: user, reason: 'Duplicate' })
    */
@@ -189,12 +254,24 @@ export class MachineService {
     const trusted = options.trusted === true
     const actor = options.actor
     const transition = typeof name === 'string' ? machine.transitions.get(name) : undefined
+    // App code with an actor follows the same rule as the HTTP API; trusted calls use the class.
+    const authority = trusted ? null : await this.#authority(machine)
+    if (authority === 'refused') throw new WorkflowsError('workflows_not_found')
     // A gated transition retries once when another request for the same approval won the race:
     // the second pass finds the winner's pending approval and returns it.
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.#transitionOnce(machine, id, transition, trusted, actor, options)
+        return await this.#transitionOnce(
+          machine,
+          id,
+          transition,
+          { trusted, authority },
+          actor,
+          options,
+        )
       } catch (error) {
+        // A deadlock or serialization failure (MySQL 1213, PostgreSQL 40001) is a lost race too.
+        if (isConcurrencyFailure(error)) throw new WorkflowsError('workflows_state_conflict')
         if (!isUniqueViolation(error)) throw error
         if (transition?.approval === undefined || attempt > 0)
           throw new WorkflowsError('workflows_state_conflict')
@@ -206,20 +283,28 @@ export class MachineService {
     machine: StateMachine<string, string, unknown>,
     id: unknown,
     transition: ResolvedTransition<unknown> | undefined,
-    trusted: boolean,
+    access: { readonly trusted: boolean; readonly authority: Authority },
     actor: AuthUser | null,
     options: TransitionOptions,
   ): Promise<TransitionResult> {
-    return await packageModel('transitions').transaction(async () => {
-      const record = await this.load(machine, id)
-      if (record === undefined) throw new WorkflowsError('workflows_not_found')
-      if (!trusted && !(await this.#may(machine, 'view', actor, record)))
+    const { trusted, authority } = access
+    const key = recordKey(id)
+    if (key === undefined) throw new WorkflowsError('workflows_not_found')
+    const recordId = String(key)
+    return await workflowModel('transitions').transaction(async () => {
+      // The last seq first, then the record (see the module docs): a transition committed after
+      // this read makes the insert below collide instead of applying on a stale state.
+      const seq = (await lastSeq(machine.name, recordId)) + 1
+      const record = await this.load(machine, key)
+      if (record === undefined || keyText(record) !== recordId)
+        throw new WorkflowsError('workflows_not_found')
+      if (!trusted && !(await this.#may(authority, machine, 'view', actor, record)))
         throw new WorkflowsError('workflows_not_found')
       // An unknown transition has no ability, so it is denied like one the caller may not take:
       // the answer never tells callers which transition names exist.
       if (transition === undefined)
         throw new WorkflowsError(trusted ? 'workflows_invalid_transition' : 'workflows_forbidden')
-      if (!trusted && !(await this.#may(machine, transition.ability, actor, record)))
+      if (!trusted && !(await this.#may(authority, machine, transition.ability, actor, record)))
         throw new WorkflowsError('workflows_forbidden')
       const state = stateOf(record, machine)
       if (state === null || !transition.from.has(state))
@@ -231,7 +316,7 @@ export class MachineService {
         throw new WorkflowsError('workflows_transition_blocked')
       if (transition.approval !== undefined)
         return this.#requestApproval(machine, transition, record, state, actor, reason)
-      const entry = await this.#apply(machine, transition, record, state, actor, reason, null)
+      const entry = await this.#apply(machine, transition, record, state, actor, reason, null, seq)
       return { kind: 'applied' as const, state: transition.to, entry }
     })
   }
@@ -254,7 +339,11 @@ export class MachineService {
       await approvals.note(row, 'not_applied', { code: 'workflows_unknown_definition' })
       return
     }
-    const record = await this.load(machine, text(row['record_id']))
+    const recordId = text(row['record_id']) ?? ''
+    // As in transition(): the last seq before the record, so a transition committed meanwhile
+    // makes this one collide instead of applying on a stale state.
+    const seq = (await lastSeq(machine.name, recordId)) + 1
+    const record = await this.load(machine, recordId)
     const state = record === undefined ? null : stateOf(record, machine)
     const request = await approvals.requestData(idOf(row))
     const reason = typeof request['reason'] === 'string' ? request['reason'] : null
@@ -266,7 +355,7 @@ export class MachineService {
       await approvals.note(row, 'not_applied', { code: 'workflows_transition_blocked' })
       return
     }
-    await this.#apply(machine, transition, record, state, approver, reason, idOf(row))
+    await this.#apply(machine, transition, record, state, approver, reason, idOf(row), seq)
   }
 
   async #requestApproval(
@@ -283,7 +372,7 @@ export class MachineService {
     // (subject, subject_id, seq): of two concurrent requests one inserts the next seq, the other
     // fails and retries, finding the first one's pending approval.
     const key = requestKey(machine.name, recordId, transition.name)
-    const last = await packageModel('events')
+    const last = await workflowModel('events')
       .query()
       .where('subject', 'request')
       .where('subject_id', key)
@@ -336,15 +425,9 @@ export class MachineService {
     actor: AuthUser | null,
     reason: string | null,
     approvalId: string | null,
+    seq: number,
   ): Promise<HistoryEntry> {
     const recordId = keyText(record)
-    const last = await packageModel('transitions')
-      .query()
-      .where('machine', machine.name)
-      .where('record_id', recordId)
-      .orderBy('seq', 'desc')
-      .first()
-    const seq = (last === undefined ? 0 : int(last['seq'])) + 1
     const ctx = this.#context(machine, transition, record, from, actor, reason)
     if (transition.before !== undefined) {
       try {
@@ -359,7 +442,7 @@ export class MachineService {
       }
     }
     const actorId = actorOf(actor)?.id ?? null
-    const row = await packageModel('transitions').forceCreate({
+    const row = await workflowModel('transitions').forceCreate({
       machine: machine.name,
       record_id: recordId,
       seq,
@@ -387,25 +470,32 @@ export class MachineService {
         }
       }
     })
-    await this.#deps.emit('workflows.transitioned', {
-      machine: machine.name,
-      table: machine.table,
-      recordId,
-      transition: transition.name,
-      from,
-      to: transition.to,
-      actorId,
-      tenantId,
-    })
+    await this.#deps.emit(
+      'workflows.transitioned',
+      `transition:${machine.name}:${recordId}:${seq}`,
+      {
+        machine: machine.name,
+        table: machine.table,
+        recordId,
+        transition: transition.name,
+        from,
+        to: transition.to,
+        actorId,
+        tenantId,
+      },
+    )
     return entryOf(row)
   }
 
   async #may(
+    authority: Authority,
     machine: StateMachine<string, string, unknown>,
     ability: string,
     actor: AuthUser | null,
     record: Row,
   ): Promise<boolean> {
+    if (authority === 'refused') return false
+    if (authority !== null) return mayUnder(authority.policy, ability, actor, record)
     return mayRecord(this.#deps.policies(), machine.model, ability, actor, record)
   }
 
@@ -463,6 +553,17 @@ function requestKey(machine: string, recordId: string, transition: string): stri
     .update(`${machine}\u0000${recordId}\u0000${transition}`)
     .digest('hex')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+/** The last history `seq` of a record (0 when it has none). */
+async function lastSeq(machine: string, recordId: string): Promise<number> {
+  const last = await workflowModel('transitions')
+    .query()
+    .where('machine', machine)
+    .where('record_id', recordId)
+    .orderBy('seq', 'desc')
+    .first()
+  return last === undefined ? 0 : int(last['seq'])
 }
 
 /** The record's key as stored in history and approvals (`load()` guarantees one). */

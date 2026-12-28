@@ -99,7 +99,7 @@
     "kind": "package",
     "docs": "https://github.com/vishwajit-vm/strutvane-workflows#readme",
     "framework": "^0.5.8",
-    "compat": "^0.5.0",
+    "compat": "^0.5.8",
     "installer": "./dist/installer.mjs",
     "installs": {
       "config": [

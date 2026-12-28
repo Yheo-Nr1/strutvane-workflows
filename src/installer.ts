@@ -3,6 +3,9 @@
  * workflows`) does to an app. Declared in package.json `strutvane.installer`.
  *
  * Install:
+ * 0. refuses, before anything is staged, when the app already declares a table under one of the
+ *    package's fixed names (`install/clash.ts`), or when `config/tenancy.ts` sets `enabled` from
+ *    an expression and no `--tenancy` / `--no-tenancy` answer was given;
  * 1. writes `config/workflows.ts` and `app/policies/workflow-run.policy.ts` (deny-all; never
  *    overwriting yours);
  * 2. writes the `create_workflow_tables` migration (fixed name: installing twice never makes a
@@ -21,6 +24,7 @@
  * @module
  */
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
+import { assertNoTableClash } from './install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -43,10 +47,13 @@ export const installer: DevkitInstaller = {
   name: '@strutvane/workflows',
   description: 'Workflows: config, run policy, workflow tables migration and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
+    // First, before anything is staged: a clash or an unreadable tenancy refuses the whole install.
+    await assertNoTableClash(ctx.projectRoot, [MIGRATION_PATH])
+    const fresh = !(await ctx.fs.exists(MIGRATION_PATH))
+    const { tenancy, column } = fresh ? await tenancyOf(ctx) : { tenancy: false, column: '' }
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
     await writeOnce(ctx, POLICY_PATH, POLICY_SOURCE)
-    if (!(await ctx.fs.exists(MIGRATION_PATH))) {
-      const { tenancy, column } = await tenancyOf(ctx)
+    if (fresh) {
       await ctx.fs.write(MIGRATION_PATH, migrationSource(tenancy, column))
       ctx.log.info(
         tenancy
@@ -63,7 +70,7 @@ export const installer: DevkitInstaller = {
       'Run the scheduler every minute (`node strut schedule:run` from cron) and a queue worker (`node strut queue:work`).',
     )
     ctx.log.info(
-      'Register your state machines and workflows in a provider boot(): workflows().register(...). Mark every state column readOnly in its resource, and say who may see and cancel runs in app/policies/workflow-run.policy.ts.',
+      'Register your state machines and workflows in a provider boot(): workflows().register(...). Keep every state column out of fillable (and readOnly in its resource) with a valid .default(), and say who may see and cancel runs in app/policies/workflow-run.policy.ts.',
     )
   },
   async uninstall(ctx: DevkitInstallContext): Promise<void> {
