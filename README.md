@@ -8,7 +8,7 @@
 |---|---|
 | Package | `@strutvane/workflows` |
 | Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0` (peer); a queue worker and the scheduler |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## What you get
 
@@ -162,6 +162,12 @@ npm ci
 npm run ci      # Biome, tsc, Vitest with coverage (SQLite and PGlite in process, no Docker), tsdown
 ```
 
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
+
 ## License
 
-MIT. See [LICENSE](LICENSE) and [TRADEMARKS.md](TRADEMARKS.md).
+[MIT](LICENSE) © Vishwajit Mall. See also [TRADEMARKS.md](TRADEMARKS.md).
