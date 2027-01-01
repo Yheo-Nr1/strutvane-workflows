@@ -26,6 +26,7 @@ State machines, durable workflows and approvals for Strutvane apps: typed transi
 - `src/tick.ts`: the sweep of due timers, each acted on inside its own tenant; `src/prune.ts`: `workflows:prune` retention.
 - `src/http/`: the JSON API (strict queries and bodies, problems, lists); `src/screens.ts`: two table-timeline screens.
 - `src/provider.ts`, `src/jobs.ts`, `src/commands.ts`, `src/installer.ts`, `src/install/stubs.ts`, `src/install/clash.ts`: wiring into the framework.
+- `src/cli.ts`: the `strutvane.commands` module (`dist/cli.mjs`): `node strut` finds commands there, not from providers; each boots the app and runs the provider's command (#13). `test/cli.test.ts` checks that every documented and scheduled command resolves.
 - `src/errors.ts`: the one problem catalog; `src/json.ts`, `src/text.ts`, `src/duration.ts`, `src/settings.ts`: input checks.
 
 ## Gotchas

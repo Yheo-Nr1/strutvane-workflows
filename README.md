@@ -1,6 +1,6 @@
 # strutvane-workflows
 
-> **Status: 0.1 in development** (branch `feat/workflows-0.1`, not on npm yet). Design: hub [RFC-0041](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0041-workflows.md) (draft until accepted).
+> **Status: 0.1 on npm** (`npm install @strutvane/workflows`). Design: hub [RFC-0041](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0041-workflows.md).
 
 **State machines, durable workflows and approvals** for [Strutvane](https://github.com/vishwajit-vm/strutvane) apps, in the spirit of spatie/laravel-model-states, Laravel Workflow and Temporal-style durable execution: typed transitions on a model column authorized by your policies with a history table; step-based runs that survive crashes and record each step's result once; approvals with deadlines and one escalation.
 
@@ -66,6 +66,8 @@ export const InvoiceStatus = defineStateMachine({
 
 Register definitions in a provider's `boot()` with `workflows().register(InvoiceStatus, ExpenseApproval)`, and authorize on the model's policy (`InvoicePolicy`): a transition named `submit` needs `transitionSubmit(user, invoice)` to return `true`. A missing method denies.
 
+**Transition names are lowerCamelCase** (`requestDischarge`, not `request_discharge`; `^[a-z][a-zA-Z0-9]{0,62}$`), because each one becomes a policy method, `transition` + the name with its first letter upper-cased (`transitionRequestDischarge`). A name that doesn't match stops the app at boot, naming the machine and the transition. State names and the column's values are free-form (`discharge_pending` is fine).
+
 **Which policy:** on framework 0.6 and later, the policy is the one the app's own API serves the table under (the framework's model catalog), and the machine's `model` must be that class: a table the catalog doesn't know, serves to admins only, or serves under another class gets `404` for every record (logged once). On framework 0.5.8 the policy is looked up by the class name, and route gates on the model's own API (`role:`, `can:`) are **not** applied here: keep `view` as strict as that API. A transition is not a CRUD write: it doesn't run the resource's validation, hooks or field-write rules; `transition<Name>` is the authority over the column.
 
 ```ts
@@ -114,7 +116,7 @@ await workflows().cancel(run.id, user)
 - **Crash recovery:** if a worker dies or the database is down while a step's result is recorded, the result is not kept; the run's lease runs out (the step timeout + 30 s) and `workflows:tick` advances it again: the next attempt, with the same idempotency key. A lost queue job is found the same way.
 - **Clocks:** leases and due times use each machine's clock. Keep workers and the server running the scheduler in sync (NTP) to well within the 30-second lease grace, as for the queue.
 
-**Retention:** `node strut workflows:prune --days=90 [--tenant=<uuid>] [--dry-run]` clears the input, results, event data and approval comments of runs finished more than 90 days ago, and deletes leftover timers. The rows stay (they are the audit trail) and state-machine history is not touched. With teams, `--tenant` is required. Nothing is pruned unless you run or schedule it (`schedule.command('workflows:prune --days=90').daily()`).
+**Retention:** `node strut workflows:prune --days=90 [--tenant=<uuid>] [--dry-run]` clears the input, results, event data and approval comments of runs finished more than 90 days ago, and deletes leftover timers. The rows stay (they are the audit trail) and state-machine history is not touched. With teams, `--tenant` is required. Nothing is pruned unless you run or schedule it (`schedule.command('workflows:prune', ['--days=90']).daily()`: the arguments go in the array, the first string is only the command's name).
 
 ## HTTP API
 
